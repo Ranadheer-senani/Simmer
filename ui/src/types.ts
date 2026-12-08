@@ -1,4 +1,4 @@
-export type Origin = "seed" | "generated";
+export type Origin = "seed" | "generated" | "uploaded";
 export type Mode = "cf" | "hybrid" | "gen";
 
 export interface Cover {
@@ -6,6 +6,31 @@ export interface Cover {
   hueB: number;
   pattern: number;
   glyph: string;
+}
+
+export interface Macros {
+  kcal: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  fiber: number;
+}
+
+export interface Analysis {
+  dishType: string;
+  technique: string;
+  dietKind: string;
+  vegan: boolean;
+  vegetarian: boolean;
+  pescatarian: boolean;
+  glutenFree: boolean;
+  dairyFree: boolean;
+  lowCarb: boolean;
+  highProtein: boolean;
+  macros: Macros;
+  keyIngredients: string[];
+  difficulty: string;
+  estimated: boolean;
 }
 
 export interface Recipe {
@@ -25,6 +50,7 @@ export interface Recipe {
   basedOn: string[];
   seed: number;
   cover: Cover;
+  analysis: Analysis;
 }
 
 export interface Interest {
@@ -133,8 +159,86 @@ export interface Stats {
   users: number;
   recipes: number;
   generated: number;
+  uploaded: number;
   likes: number;
   tags: number;
+}
+
+export interface FilterOption {
+  id: string;
+  label: string;
+  emoji: string;
+}
+
+export interface MacroBounds {
+  kcal: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  time: number;
+}
+
+export interface FilterMeta {
+  diets: FilterOption[];
+  dishes: FilterOption[];
+  techniques: FilterOption[];
+  bounds: MacroBounds;
+}
+
+export interface Filters {
+  diet: string;
+  glutenFree: boolean;
+  dairyFree: boolean;
+  lowCarb: boolean;
+  highProtein: boolean;
+  maxTime: number;
+  maxKcal: number;
+  minProtein: number;
+  maxCarbs: number;
+  maxFat: number;
+  dish: string;
+  technique: string;
+}
+
+export function emptyFilters(): Filters {
+  return {
+    diet: "",
+    glutenFree: false,
+    dairyFree: false,
+    lowCarb: false,
+    highProtein: false,
+    maxTime: 0,
+    maxKcal: 0,
+    minProtein: 0,
+    maxCarbs: 0,
+    maxFat: 0,
+    dish: "",
+    technique: "",
+  };
+}
+
+export function activeFilterCount(filters: Filters): number {
+  let count = filters.diet && filters.diet !== "any" ? 1 : 0;
+  for (const key of [
+    "glutenFree",
+    "dairyFree",
+    "lowCarb",
+    "highProtein",
+  ] as const) {
+    if (filters[key]) count += 1;
+  }
+  for (const key of [
+    "maxTime",
+    "maxKcal",
+    "minProtein",
+    "maxCarbs",
+    "maxFat",
+  ] as const) {
+    if (filters[key] > 0) count += 1;
+  }
+  if (filters.dish) count += 1;
+  if (filters.technique) count += 1;
+  return count;
 }
 
 export interface BootstrapResponse {
@@ -143,6 +247,31 @@ export interface BootstrapResponse {
   presets: string[];
   defaults: Defaults;
   stats: Stats;
+  filters: FilterMeta;
+}
+
+export interface SessionResponse {
+  token: string;
+  user: UserSummary;
+}
+
+export interface UploadDraft {
+  title: string;
+  blurb: string;
+  cuisine: string;
+  servings: number;
+  timeMin: number;
+  ingredients: string[];
+  steps: string[];
+  diet: string[];
+  tags: string[];
+  hue?: number;
+}
+
+export interface UploadResponse {
+  recipe: Recipe;
+  analysis: Analysis;
+  user: UserSummary;
 }
 
 export interface RetrievalMetrics {

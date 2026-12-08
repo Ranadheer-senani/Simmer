@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use crate::api_types::*;
 use crate::domain::{Interest, Origin, Recipe, User};
+use crate::filters::Filters;
 use crate::generator;
 use crate::store::Store;
 
@@ -139,6 +140,7 @@ fn cf_candidates(
     store: &Store,
     neighbors: &[(usize, f32)],
     seen: &HashSet<&str>,
+    filters: &Filters,
     pool: usize,
 ) -> Vec<Picked> {
     let index = store.recipe_index();
@@ -151,6 +153,9 @@ fn cf_candidates(
                 continue;
             }
             if let Some(&recipe_idx) = index.get(item_id.as_str()) {
+                if !filters.matches(&store.recipes[recipe_idx]) {
+                    continue;
+                }
                 let p = *pop.get(item_id.as_str()).unwrap_or(&0) as f32;
                 let entry = scores.entry(recipe_idx).or_insert((0.0, Vec::new()));
                 entry.0 += sim.powi(2) * (1.0 + 0.06 * (1.0 + p).ln());
@@ -181,14 +186,24 @@ fn cf_candidates(
 /// Plain score-ordered ranking, used by the offline evaluator where MMR would
 /// only blur the retrieval signal.
 pub fn cf_rank(store: &Store, neighbors: &[(usize, f32)], seen: &HashSet<&str>, limit: usize) -> Vec<Picked> {
-    let mut ranked = cf_candidates(store, neighbors, seen, 120);
+    let mut ranked = cf_candidates(store, neighbors, seen, &Filters::default(), 120);
     ranked.truncate(limit);
     ranked
 }
 
 /// Maximal marginal relevance re-ranking for the live feed.
 pub fn cf_pick(store: &Store, neighbors: &[(usize, f32)], seen: &HashSet<&str>, limit: usize) -> Vec<Picked> {
-    let candidates = cf_candidates(store, neighbors, seen, 80);
+    cf_pick_filtered(store, neighbors, seen, &Filters::default(), limit)
+}
+
+pub fn cf_pick_filtered(
+    store: &Store,
+    neighbors: &[(usize, f32)],
+    seen: &HashSet<&str>,
+    filters: &Filters,
+    limit: usize,
+) -> Vec<Picked> {
+    let candidates = cf_candidates(store, neighbors, seen, filters, 80);
     if candidates.is_empty() {
         return candidates;
     }
@@ -347,31 +362,66 @@ fn trace_items() -> bool {
     })
 }
 
+/// Short deterministic tag for a filter set. Generated IDs include it so the
+/// same `(user, seed)` under different filters cannot reuse an unfiltered card.
+fn filter_tag(filters: &Filters) -> String {
+    let parts = filters.describe();
+    if parts.is_empty() {
+        return "base".to_string();
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in parts.join("|").bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{:08x}", (hash ^ (hash >> 32)) as u32)
+}
+
+fn store_generated(store: &mut Store, recipe: Recipe) {
+    if let Some(pos) = store.recipes.iter().position(|r| r.id == recipe.id) {
+        store.recipes[pos] = recipe;
+    } else {
+        store.recipes.push(recipe);
+    }
+}
+
 fn generate_into(
     store: &mut Store,
     profile: &HashMap<String, f32>,
     user_id: &str,
     batch_seed: u64,
     index: usize,
+    filters: &Filters,
     sigs: &mut HashSet<String>,
-) -> Recipe {
-    let id = format!("gen-{}-{}-{}", user_id, batch_seed, index);
+) -> Option<Recipe> {
+    let id = format!(
+        "gen-{}-{}-{}-{}",
+        user_id,
+        batch_seed,
+        filter_tag(filters),
+        index
+    );
     if let Some(existing) = store.recipe_by_id(&id) {
-        if trace_items() {
-            eprintln!("[generate] {} reused (already in corpus)", id);
+        if filters.matches(existing) {
+            if trace_items() {
+                eprintln!("[generate] {} reused (already in corpus)", id);
+            }
+            return Some(existing.clone());
         }
-        return existing.clone();
     }
     let started = Instant::now();
-    for attempt in 0..48u64 {
+    // `generate_with` tries to satisfy the filters, but diet/dish constraints
+    // can still produce a miss; retry with different seeds.
+    for attempt in 0..64u64 {
         let seed = batch_seed
             ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
             ^ attempt.wrapping_mul(0xD1B5_4A32_D192_ED03);
-        let recipe = generator::generate(profile, user_id, &id, seed, Origin::Generated);
+        let recipe =
+            generator::generate_with(profile, user_id, &id, seed, Origin::Generated, filters);
         let sig = recipe.signature();
-        if !sigs.contains(&sig) {
+        if !sigs.contains(&sig) && filters.matches(&recipe) {
             sigs.insert(sig);
-            store.recipes.push(recipe.clone());
+            store_generated(store, recipe.clone());
             if trace_items() {
                 eprintln!(
                     "[generate] {} \"{}\" in {:.3} ms (attempt {})",
@@ -381,28 +431,18 @@ fn generate_into(
                     attempt + 1
                 );
             }
-            return recipe;
+            return Some(recipe);
         }
     }
-    let mut recipe = generator::generate(
-        profile,
-        user_id,
-        &id,
-        batch_seed ^ index as u64,
-        Origin::Generated,
-    );
-    recipe.title = format!("{} · {}", recipe.title, index + 1);
-    sigs.insert(recipe.signature());
-    store.recipes.push(recipe.clone());
+    // Filters win over page size: an empty slot is better than a card that
+    // contradicts the active diet, time or macro constraints.
     if trace_items() {
         eprintln!(
-            "[generate] {} \"{}\" in {:.3} ms (fallback after duplicate retries)",
-            id,
-            recipe.title,
-            started.elapsed().as_secs_f64() * 1000.0
+            "[generate] {} no recipe satisfied the active filters after 64 attempts; leaving the slot empty",
+            id
         );
     }
-    recipe
+    None
 }
 
 fn generate_synthesis(
@@ -410,12 +450,15 @@ fn generate_synthesis(
     user_idx: usize,
     neighbors: &[(usize, f32)],
     seed: u64,
+    filters: &Filters,
     sigs: &mut HashSet<String>,
 ) -> Option<Recipe> {
     let user_id = store.users[user_idx].id.clone();
-    let id = format!("syn-{}-{}", user_id, seed);
+    let id = format!("syn-{}-{}-{}", user_id, seed, filter_tag(filters));
     if let Some(existing) = store.recipe_by_id(&id) {
-        return Some(existing.clone());
+        if filters.matches(existing) {
+            return Some(existing.clone());
+        }
     }
     let mut profile = store.profile(user_idx);
     for value in profile.values_mut() {
@@ -428,12 +471,12 @@ fn generate_synthesis(
         }
     }
     let started = Instant::now();
-    let recipe = generator::generate(&profile, &user_id, &id, seed, Origin::Generated);
-    if sigs.contains(&recipe.signature()) {
+    let recipe = generator::generate_with(&profile, &user_id, &id, seed, Origin::Generated, filters);
+    if sigs.contains(&recipe.signature()) || !filters.matches(&recipe) {
         return None;
     }
     sigs.insert(recipe.signature());
-    store.recipes.push(recipe.clone());
+    store_generated(store, recipe.clone());
     if trace_items() {
         eprintln!(
             "[generate] {} \"{}\" in {:.3} ms (synthesis: profile + {} neighbor{})",
@@ -447,17 +490,17 @@ fn generate_synthesis(
     Some(recipe)
 }
 
-fn popular_pick(store: &Store, seen: &HashSet<&str>, limit: usize) -> Vec<usize> {
+fn popular_pick(store: &Store, seen: &HashSet<&str>, filters: &Filters, limit: usize) -> Vec<usize> {
     let pop = popularity(store);
     let mut ranked: Vec<(&Recipe, usize)> = store
         .recipes
         .iter()
-        // Generated recipes are private until somebody saves them. Only seeds
-        // (already public) or generated items with at least one save may be
-        // surfaced through the community fallback.
+        // Generated recipes are private until somebody saves them. Seeds and
+        // uploads are already public, so they fall back to community popularity.
         .filter(|r| {
             !seen.contains(r.id.as_str())
-                && (r.origin == Origin::Seed
+                && filters.matches(r)
+                && (r.origin != Origin::Generated
                     || pop.get(r.id.as_str()).copied().unwrap_or(0) > 0)
         })
         .map(|r| (r, *pop.get(&r.id).unwrap_or(&0)))
@@ -501,14 +544,16 @@ pub fn feed(store: &mut Store, user_idx: usize, opts: &FeedOptions) -> FeedRespo
                 .filter(|(_, s)| *s > 0.01)
                 .take(5)
                 .collect();
-            let picked = cf_pick(store, &neighbors, &seen, opts.page_size);
+            let picked = cf_pick_filtered(store, &neighbors, &seen, &opts.filters, opts.page_size);
             cards = picked
                 .into_iter()
                 .map(|p| make_cf_card(store, user_idx, p))
                 .collect();
             branch = "collaborative".to_string();
             if cards.len() < opts.page_size {
-                for recipe_idx in popular_pick(store, &seen, opts.page_size - cards.len()) {
+                for recipe_idx in
+                    popular_pick(store, &seen, &opts.filters, opts.page_size - cards.len())
+                {
                     let recipe = store.recipes[recipe_idx].clone();
                     let liked = store.users[user_idx].liked.iter().any(|id| id == &recipe.id);
                     cards.push(FeedCard {
@@ -529,7 +574,8 @@ pub fn feed(store: &mut Store, user_idx: usize, opts: &FeedOptions) -> FeedRespo
         }
         FeedMode::Hybrid => {
             if !qualified_empty {
-                let picked = cf_pick(store, &qualified, &seen, opts.page_size);
+                let picked =
+                    cf_pick_filtered(store, &qualified, &seen, &opts.filters, opts.page_size);
                 cards = picked
                     .into_iter()
                     .map(|p| make_cf_card(store, user_idx, p))
@@ -563,6 +609,7 @@ pub fn feed(store: &mut Store, user_idx: usize, opts: &FeedOptions) -> FeedRespo
                 user_idx,
                 &qualified,
                 opts.seed ^ 0x5EED_5EED,
+                &opts.filters,
                 &mut sig_set,
             ) {
                 let reason = generated_reason(store, user_idx, opts.threshold, qualified_empty, &qualified);
@@ -576,16 +623,25 @@ pub fn feed(store: &mut Store, user_idx: usize, opts: &FeedOptions) -> FeedRespo
             }
         }
 
-        while cards.len() < opts.page_size {
-            let recipe = generate_into(
+        // If the active filters are unsatisfiable for this profile, generation
+        // leaves slots empty rather than returning cards that break them.
+        let mut empty_attempts = 0usize;
+        while cards.len() < opts.page_size && empty_attempts < 3 {
+            let Some(recipe) = generate_into(
                 store,
                 &profile,
                 &user_id,
                 opts.seed,
                 gen_index,
+                &opts.filters,
                 &mut sig_set,
-            );
+            ) else {
+                gen_index += 1;
+                empty_attempts += 1;
+                continue;
+            };
             gen_index += 1;
+            empty_attempts = 0;
             let reason =
                 generated_reason(store, user_idx, opts.threshold, qualified_empty, &[]);
             cards.push(FeedCard {
@@ -682,6 +738,14 @@ pub fn saved(store: &Store, user_idx: usize) -> SavedResponse {
             Origin::Seed => CardReason {
                 kind: "saved".to_string(),
                 text: "Community recipe".to_string(),
+            },
+            Origin::Uploaded => CardReason {
+                kind: "saved".to_string(),
+                text: match author_name {
+                    Some(name) if recipe.author == user.id => format!("Shared by you ({name})"),
+                    Some(name) => format!("Shared by {name}"),
+                    None => "Shared by a Simmer cook".to_string(),
+                },
             },
         };
         cards.push(FeedCard {

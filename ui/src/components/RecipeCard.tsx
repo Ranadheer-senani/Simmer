@@ -23,7 +23,9 @@ export function RecipeCard({ card, onOpen, onLike }: Props) {
   const { recipe, reason, liked } = card;
   return (
     <article
-      className={`card ${recipe.origin === "generated" ? "card-generated" : ""}`}
+      className={`card ${recipe.origin === "generated" ? "card-generated" : ""} ${
+        recipe.origin === "uploaded" ? "card-uploaded" : ""
+      }`}
       onClick={() => onOpen(card)}
       tabIndex={0}
       onKeyDown={(event) => {
@@ -47,6 +49,10 @@ export function RecipeCard({ card, onOpen, onLike }: Props) {
           <span>🍽 serves {recipe.servings}</span>
           <span className="cuisine">{prettyTag(recipe.cuisine)}</span>
         </div>
+        <div className="meta macro-meta">
+          <span>🔥 {recipe.analysis.macros.kcal} kcal</span>
+          <span>💪 {recipe.analysis.macros.protein} g protein</span>
+        </div>
         <div className="diet-badges">
           {recipe.diet.slice(0, 3).map((diet) => (
             <span key={diet} className="badge">
@@ -60,7 +66,9 @@ export function RecipeCard({ card, onOpen, onLike }: Props) {
               ? `${card.sources.length} neighbor${card.sources.length > 1 ? "s" : ""}`
               : recipe.origin === "generated"
                 ? "composed"
-                : "community"}
+                : recipe.origin === "uploaded"
+                  ? "shared by a cook"
+                  : "community"}
           </span>
           <button
             type="button"

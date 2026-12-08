@@ -1,10 +1,13 @@
 use serde::{Deserialize, Serialize};
 
+use crate::analysis::Analysis;
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Origin {
     Seed,
     Generated,
+    Uploaded,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -35,6 +38,10 @@ pub struct Recipe {
     pub based_on: Vec<String>,
     pub seed: u64,
     pub cover: Cover,
+    /// Derived dish type, technique, diet class and per-serving nutrition.
+    /// Older snapshots omit this and are re-analysed on load.
+    #[serde(default)]
+    pub analysis: Analysis,
 }
 
 impl Recipe {

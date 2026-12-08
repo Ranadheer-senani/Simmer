@@ -1,0 +1,21 @@
+services:
+  simmer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: simmer:alpha
+    container_name: simmer
+    ports:
+      - "${SIMMER_PORT:-8080}:3000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      SIMMER_DATA: /data/state.json
+      SIMMER_UI: /app/ui/dist
+      # SIMMER_TRACE: "1"
+    volumes:
+      - simmer-data:/data
+    restart: unless-stopped
+
+volumes:
+  simmer-data:

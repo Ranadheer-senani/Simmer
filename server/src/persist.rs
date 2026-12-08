@@ -17,12 +17,13 @@ pub fn load() -> Option<Store> {
     let path = path();
     let bytes = fs::read(&path).ok()?;
     match serde_json::from_slice::<Snapshot>(&bytes) {
-        Ok(snapshot) if snapshot.version == 1 => {
+        Ok(snapshot) if snapshot.version >= 1 => {
             eprintln!(
-                "[persist] restored {} users / {} recipes from {}",
+                "[persist] restored {} users / {} recipes from {} (snapshot v{})",
                 snapshot.users.len(),
                 snapshot.recipes.len(),
-                path.display()
+                path.display(),
+                snapshot.version
             );
             Some(Store::from_snapshot(snapshot))
         }

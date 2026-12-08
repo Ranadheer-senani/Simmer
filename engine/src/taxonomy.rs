@@ -1,5 +1,7 @@
 use serde::Serialize;
 
+use crate::api_types::{FilterMeta, FilterOption, MacroBounds};
+
 // ---------------------------------------------------------------------------
 // Tag taxonomy
 // ---------------------------------------------------------------------------
@@ -38,6 +40,7 @@ pub const CUISINE_DEFS: &[TagDef] = &[
     TagDef { id: "nordic", label: "Nordic", group: "cuisine", emoji: "🐟" },
     TagDef { id: "caribbean", label: "Caribbean", group: "cuisine", emoji: "🌴" },
     TagDef { id: "filipino", label: "Filipino", group: "cuisine", emoji: "🍚" },
+    TagDef { id: "fusion", label: "Fusion", group: "cuisine", emoji: "🍴" },
 ];
 
 pub const DIET_DEFS: &[TagDef] = &[
@@ -61,6 +64,39 @@ pub const TECHNIQUE_DEFS: &[TagDef] = &[
     TagDef { id: "fermenting", label: "Fermenting", group: "technique", emoji: "🫙" },
     TagDef { id: "meal-prep", label: "Meal prep", group: "technique", emoji: "🥡" },
 ];
+
+pub const DISH_DEFS: &[TagDef] = &[
+    TagDef { id: "skillet", label: "Skillet", group: "dish", emoji: "🍳" },
+    TagDef { id: "bowl", label: "Bowl", group: "dish", emoji: "🥣" },
+    TagDef { id: "traybake", label: "Traybake", group: "dish", emoji: "🍽️" },
+    TagDef { id: "soup", label: "Soup", group: "dish", emoji: "🍲" },
+    TagDef { id: "salad", label: "Salad", group: "dish", emoji: "🥗" },
+    TagDef { id: "wrap", label: "Wrap", group: "dish", emoji: "🌯" },
+    TagDef { id: "pasta", label: "Pasta", group: "dish", emoji: "🍝" },
+    TagDef { id: "curry", label: "Curry", group: "dish", emoji: "🍛" },
+    TagDef { id: "noodles", label: "Noodles", group: "dish", emoji: "🍜" },
+    TagDef { id: "stew", label: "Stew", group: "dish", emoji: "🥘" },
+    TagDef { id: "sandwich", label: "Sandwich", group: "dish", emoji: "🥪" },
+    TagDef { id: "grill", label: "Grill", group: "dish", emoji: "♨️" },
+    TagDef { id: "bake", label: "Bake", group: "dish", emoji: "🥖" },
+    TagDef { id: "other", label: "Other", group: "dish", emoji: "🍴" },
+];
+
+pub fn dish_label(id: &str) -> &str {
+    DISH_DEFS
+        .iter()
+        .find(|t| t.id == id)
+        .map(|t| t.label)
+        .unwrap_or(id)
+}
+
+pub fn technique_label(id: &str) -> &str {
+    TECHNIQUE_DEFS
+        .iter()
+        .find(|t| t.id == id)
+        .map(|t| t.label)
+        .unwrap_or(id)
+}
 
 pub const TIME_DEFS: &[TagDef] = &[
     TagDef { id: "quick", label: "Under 20 min", group: "time", emoji: "⚡" },
@@ -483,6 +519,8 @@ pub const ARCHETYPES: &[ArchetypeProfile] = &[
     ArchetypeProfile { id: "noodles", label: "noodles", emoji: "🍜", uses_base: true, time_delta: 0, base_weight: 0.7 },
     ArchetypeProfile { id: "stew", label: "stew", emoji: "🥘", uses_base: false, time_delta: 20, base_weight: 0.5 },
     ArchetypeProfile { id: "sandwich", label: "sandwich", emoji: "🥪", uses_base: true, time_delta: -8, base_weight: 0.5 },
+    ArchetypeProfile { id: "grill", label: "grill", emoji: "♨️", uses_base: false, time_delta: 4, base_weight: 0.5 },
+    ArchetypeProfile { id: "bake", label: "bake", emoji: "🥖", uses_base: false, time_delta: 14, base_weight: 0.4 },
 ];
 
 pub fn archetype(id: &str) -> Option<&'static ArchetypeProfile> {
@@ -596,4 +634,42 @@ pub fn build_tags() -> Vec<TagInfo> {
         push(t.id, t.label, t.group, t.emoji);
     }
     out
+}
+
+fn option(id: &str, label: &str, emoji: &str) -> FilterOption {
+    FilterOption {
+        id: id.to_string(),
+        label: label.to_string(),
+        emoji: emoji.to_string(),
+    }
+}
+
+/// Metadata that drives the UI filter panel: the allowed diet/dish/technique
+/// values plus sensible slider bounds.
+pub fn filter_meta() -> FilterMeta {
+    FilterMeta {
+        diets: vec![
+            option("any", "Any", "🍽️"),
+            option("vegan", "Vegan", "🌱"),
+            option("vegetarian", "Vegetarian", "🥕"),
+            option("pescatarian", "Pescatarian", "🐟"),
+            option("non-veg", "Non-veg", "🍗"),
+        ],
+        dishes: DISH_DEFS
+            .iter()
+            .filter(|t| t.id != "other")
+            .map(|t| option(t.id, t.label, t.emoji))
+            .collect(),
+        techniques: TECHNIQUE_DEFS
+            .iter()
+            .map(|t| option(t.id, t.label, t.emoji))
+            .collect(),
+        bounds: MacroBounds {
+            kcal: 1200,
+            protein: 60,
+            carbs: 120,
+            fat: 80,
+            time: 90,
+        },
+    }
 }

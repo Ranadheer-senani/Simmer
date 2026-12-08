@@ -20,6 +20,7 @@ pub struct Stats {
     pub users: usize,
     pub recipes: usize,
     pub generated: usize,
+    pub uploaded: usize,
     pub likes: usize,
     pub tags: usize,
 }
@@ -35,12 +36,56 @@ pub struct Defaults {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FilterOption {
+    pub id: String,
+    pub label: String,
+    /// Optional emoji / glyph for chips.
+    pub emoji: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MacroBounds {
+    pub kcal: u32,
+    pub protein: u32,
+    pub carbs: u32,
+    pub fat: u32,
+    pub time: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterMeta {
+    pub diets: Vec<FilterOption>,
+    pub dishes: Vec<FilterOption>,
+    pub techniques: Vec<FilterOption>,
+    pub bounds: MacroBounds,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BootstrapResponse {
     pub users: Vec<UserSummary>,
     pub tags: Vec<TagInfo>,
     pub presets: Vec<String>,
     pub defaults: Defaults,
     pub stats: Stats,
+    pub filters: FilterMeta,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionResponse {
+    pub token: String,
+    pub user: UserSummary,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadResponse {
+    pub recipe: crate::domain::Recipe,
+    pub analysis: crate::analysis::Analysis,
+    pub user: UserSummary,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -216,11 +261,12 @@ impl FeedMode {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct FeedOptions {
     pub threshold: f32,
     pub mode: FeedMode,
     pub seed: u64,
     pub page_size: usize,
     pub synthesis: bool,
+    pub filters: crate::filters::Filters,
 }

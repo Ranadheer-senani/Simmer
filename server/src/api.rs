@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Path, Query, Request, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post, put},
@@ -13,8 +13,9 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 use simmer_engine::{
-    eval, recommend, BootstrapResponse, Defaults, EvalReport, FeedMode, FeedOptions, FeedResponse,
-    Interest, Metrics, NeighborsResponse, SavedResponse, Store, UserSummary,
+    analysis, eval, recommend, BootstrapResponse, Defaults, EvalReport, FeedMode, FeedOptions,
+    FeedResponse, Filters, Interest, Metrics, NeighborsResponse, SavedResponse, SessionResponse,
+    Store, UploadDraft, UploadResponse, UserSummary,
 };
 use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
@@ -68,6 +69,7 @@ fn bootstrap_payload(store: &Store) -> BootstrapResponse {
             synthesis: true,
         },
         stats: store.stats(),
+        filters: simmer_engine::taxonomy::filter_meta(),
     }
 }
 
@@ -86,6 +88,18 @@ impl ApiError {
     fn bad_request(message: &str) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
+            message: message.to_string(),
+        }
+    }
+    fn unauthorized(message: &str) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message: message.to_string(),
+        }
+    }
+    fn forbidden(message: &str) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
             message: message.to_string(),
         }
     }
@@ -110,6 +124,150 @@ struct FeedQuery {
     page: usize,
     #[serde(default = "default_true")]
     synthesis: bool,
+    #[serde(default)]
+    diet: String,
+    #[serde(default)]
+    gluten_free: bool,
+    #[serde(default)]
+    dairy_free: bool,
+    #[serde(default)]
+    low_carb: bool,
+    #[serde(default)]
+    high_protein: bool,
+    #[serde(default)]
+    max_time: u32,
+    #[serde(default)]
+    max_kcal: u32,
+    #[serde(default)]
+    min_protein: u32,
+    #[serde(default)]
+    max_carbs: u32,
+    #[serde(default)]
+    max_fat: u32,
+    #[serde(default)]
+    dish: String,
+    #[serde(default)]
+    technique: String,
+}
+
+impl FeedQuery {
+    fn filters(&self) -> Filters {
+        Filters {
+            diet: self.diet.clone(),
+            gluten_free: self.gluten_free,
+            dairy_free: self.dairy_free,
+            low_carb: self.low_carb,
+            high_protein: self.high_protein,
+            max_time: self.max_time,
+            max_kcal: self.max_kcal,
+            min_protein: self.min_protein,
+            max_carbs: self.max_carbs,
+            max_fat: self.max_fat,
+            dish: self.dish.clone(),
+            technique: self.technique.clone(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommunityQuery {
+    #[serde(default)]
+    diet: String,
+    #[serde(default)]
+    gluten_free: bool,
+    #[serde(default)]
+    dairy_free: bool,
+    #[serde(default)]
+    low_carb: bool,
+    #[serde(default)]
+    high_protein: bool,
+    #[serde(default)]
+    max_time: u32,
+    #[serde(default)]
+    max_kcal: u32,
+    #[serde(default)]
+    min_protein: u32,
+    #[serde(default)]
+    max_carbs: u32,
+    #[serde(default)]
+    max_fat: u32,
+    #[serde(default)]
+    dish: String,
+    #[serde(default)]
+    technique: String,
+    #[serde(default = "default_page")]
+    limit: usize,
+}
+
+impl CommunityQuery {
+    fn filters(&self) -> Filters {
+        Filters {
+            diet: self.diet.clone(),
+            gluten_free: self.gluten_free,
+            dairy_free: self.dairy_free,
+            low_carb: self.low_carb,
+            high_protein: self.high_protein,
+            max_time: self.max_time,
+            max_kcal: self.max_kcal,
+            min_protein: self.min_protein,
+            max_carbs: self.max_carbs,
+            max_fat: self.max_fat,
+            dish: self.dish.clone(),
+            technique: self.technique.clone(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoginBody {
+    identifier: String,
+    #[serde(default)]
+    interests: Vec<Interest>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TokenBody {
+    token: String,
+}
+
+fn token_from(headers: &HeaderMap) -> Option<String> {
+    if let Some(value) = headers.get("x-simmer-token") {
+        if let Ok(text) = value.to_str() {
+            if !text.trim().is_empty() {
+                return Some(text.trim().to_string());
+            }
+        }
+    }
+    let value = headers.get("authorization")?.to_str().ok()?;
+    value
+        .strip_prefix("Bearer ")
+        .or_else(|| value.strip_prefix("bearer "))
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
+fn entropy() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x5EED)
+}
+
+fn require_user(store: &Store, headers: &HeaderMap, id: &str) -> Result<usize, ApiError> {
+    let token =
+        token_from(headers).ok_or_else(|| ApiError::unauthorized("Sign in to do that."))?;
+    let idx = store
+        .user_for_token(&token)
+        .ok_or_else(|| ApiError::unauthorized("Your session expired. Sign in again."))?;
+    if store.users[idx].id != id {
+        return Err(ApiError::forbidden(
+            "You can only change your own profile.",
+        ));
+    }
+    Ok(idx)
 }
 
 #[derive(Deserialize)]
@@ -206,22 +364,25 @@ async fn feed(
     let idx = store
         .user_index(&id)
         .ok_or_else(|| ApiError::not_found("user not found"))?;
+    let filters = query.filters();
     let options = FeedOptions {
         threshold: query.threshold.clamp(0.0, 1.0),
         mode: FeedMode::parse(&query.mode),
         seed: query.seed,
         page_size: query.page.clamp(4, 40),
         synthesis: query.synthesis,
+        filters: filters.clone(),
     };
     let response = recommend::feed(&mut store, idx, &options);
     let debug = &response.debug;
     eprintln!(
-        "[route] user={} mode={} x={:.2} seed={} page={} -> branch={} qualified={} cards={} generated={} gen_ms={:.2} total_ms={:.2}",
+        "[route] user={} mode={} x={:.2} seed={} page={} filters={} -> branch={} qualified={} cards={} generated={} gen_ms={:.2} total_ms={:.2}",
         id,
         options.mode.as_str(),
         options.threshold,
         options.seed,
         options.page_size,
+        filters.active_count(),
         debug.branch,
         debug.qualified_count,
         response.cards.len(),
@@ -293,12 +454,11 @@ async fn run_eval(
 async fn like(
     State(state): State<Shared>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<LikeBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let mut store = state.store.write().await;
-    let idx = store
-        .user_index(&id)
-        .ok_or_else(|| ApiError::not_found("user not found"))?;
+    let idx = require_user(&store, &headers, &id)?;
     let changed = store.toggle_like(idx, &body.item_id, body.liked);
     if !changed {
         return Err(ApiError::bad_request("unknown recipe"));
@@ -313,12 +473,11 @@ async fn like(
 async fn update_profile(
     State(state): State<Shared>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<ProfileBody>,
 ) -> Result<Json<UserSummary>, ApiError> {
     let mut store = state.store.write().await;
-    let idx = store
-        .user_index(&id)
-        .ok_or_else(|| ApiError::not_found("user not found"))?;
+    let idx = require_user(&store, &headers, &id)?;
     if body.interests.len() > 60 {
         return Err(ApiError::bad_request("too many interests"));
     }
@@ -344,6 +503,103 @@ async fn create_user(
     Ok(Json(store.summary(idx)))
 }
 
+async fn login(
+    State(state): State<Shared>,
+    Json(body): Json<LoginBody>,
+) -> Result<Json<SessionResponse>, ApiError> {
+    let identifier = body.identifier.trim();
+    if identifier.is_empty() {
+        return Err(ApiError::bad_request("Enter a name or handle."));
+    }
+    let mut store = state.store.write().await;
+    let idx = match store.find_user(identifier) {
+        Some(idx) => idx,
+        None => {
+            if body.interests.is_empty() {
+                return Err(ApiError::not_found(
+                    "No profile matches that name. Pick an existing cook or create a profile.",
+                ));
+            }
+            if body.interests.len() > 60 {
+                return Err(ApiError::bad_request("too many interests"));
+            }
+            let user = store.add_user(identifier, body.interests);
+            store.user_index(&user.id).unwrap_or(0)
+        }
+    };
+    let token = store.issue_session(idx, entropy());
+    state.mark_dirty();
+    Ok(Json(SessionResponse {
+        token,
+        user: store.summary(idx),
+    }))
+}
+
+async fn session_me(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+) -> Result<Json<SessionResponse>, ApiError> {
+    let store = state.store.read().await;
+    let token =
+        token_from(&headers).ok_or_else(|| ApiError::unauthorized("Not signed in."))?;
+    let idx = store
+        .user_for_token(&token)
+        .ok_or_else(|| ApiError::unauthorized("Your session expired. Sign in again."))?;
+    Ok(Json(SessionResponse {
+        token,
+        user: store.summary(idx),
+    }))
+}
+
+async fn logout(
+    State(state): State<Shared>,
+    Json(body): Json<TokenBody>,
+) -> Json<serde_json::Value> {
+    let mut store = state.store.write().await;
+    store.logout(&body.token);
+    state.mark_dirty();
+    Json(json!({ "ok": true }))
+}
+
+async fn community(
+    State(state): State<Shared>,
+    Query(query): Query<CommunityQuery>,
+) -> Json<Vec<simmer_engine::Recipe>> {
+    let store = state.store.read().await;
+    Json(store.community(&query.filters(), query.limit.clamp(1, 80)))
+}
+
+async fn analyze_recipe(Json(draft): Json<UploadDraft>) -> Json<simmer_engine::Analysis> {
+    Json(analysis::analyze_draft(&draft))
+}
+
+async fn upload_recipe(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(draft): Json<UploadDraft>,
+) -> Result<Json<UploadResponse>, ApiError> {
+    let mut store = state.store.write().await;
+    let idx = require_user(&store, &headers, &id)?;
+    let author = store.users[idx].id.clone();
+    let recipe_id = store.next_upload_id(&author);
+    let seed = entropy() ^ (recipe_id.len() as u64) << 16;
+    let recipe = analysis::build_upload(&draft, &author, &recipe_id, seed)
+        .map_err(|message| ApiError::bad_request(&message))?;
+    let analysis = recipe.analysis.clone();
+    store.add_upload(recipe.clone());
+    state.mark_dirty();
+    eprintln!(
+        "[upload] user={} id={} \"{}\" dish={} diet={} kcal={}",
+        author, recipe_id, recipe.title, analysis.dish_type, analysis.diet_kind, analysis.macros.kcal
+    );
+    Ok(Json(UploadResponse {
+        recipe,
+        analysis,
+        user: store.summary(idx),
+    }))
+}
+
 pub fn router(state: Shared) -> Router {
     let api = Router::new()
         .route("/health", get(health))
@@ -351,15 +607,23 @@ pub fn router(state: Shared) -> Router {
         .route("/reset", post(reset))
         .route("/eval", post(run_eval))
         .route("/metrics", get(metrics))
+        .route("/community", get(community))
+        .route("/recipes/analyze", post(analyze_recipe))
+        .route("/auth/login", post(login))
+        .route("/auth/me", get(session_me))
+        .route("/auth/logout", post(logout))
         .route("/users", post(create_user))
         .route("/users/{id}/feed", get(feed))
         .route("/users/{id}/saved", get(saved))
         .route("/users/{id}/neighbors", get(neighbors))
         .route("/users/{id}/likes", post(like))
+        .route("/users/{id}/recipes", post(upload_recipe))
         .route("/users/{id}/profile", put(update_profile))
         .with_state(state);
 
-    let dist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/dist");
+    let dist = std::env::var("SIMMER_UI")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/dist"));
     let index = dist.join("index.html");
     let app = Router::new()
         .nest("/api", api)

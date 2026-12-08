@@ -10,7 +10,12 @@ active user's own interests, with an explanation on every card.
 Everything runs locally with zero model inference, zero external APIs, and zero network calls at
 runtime. The engine is Rust; the UI is React + Vite; the corpus is seeded deterministically.
 
-![route: generated](https://img.shields.io/badge/route-hybrid-c0392b) ![tests](https://img.shields.io/badge/tests-6%20passing-58765a) ![runtime deps](https://img.shields.io/badge/model%20inference-none-b8781f)
+Since the first prototype it also has: diet/macro/time **feed filters**, an **analysis engine** that
+infers dish type, technique, dietary flags and per-serving macros from ingredient text, **user
+uploads** (shared publicly, analysed the same way), a **community kitchen** browser, and
+**passwordless sign-in** for hosting an alpha with friends.
+
+![route: hybrid](https://img.shields.io/badge/route-hybrid-c0392b) ![tests](https://img.shields.io/badge/tests-25%20passing-58765a) ![runtime deps](https://img.shields.io/badge/model%20inference-none-b8781f)
 
 ---
 
@@ -59,6 +64,11 @@ For live UI development (Vite on `:5173`, proxy to `:3000`):
 make dev
 ```
 
+The app opens on a sign-in screen. Pick one of the demo cooks (or create a profile) — there is no
+password, just identity. After that you land on the feed.
+
+To host it for friends, see [Deploying for alpha](#deploying-for-alpha).
+
 Other targets:
 
 ```bash
@@ -73,26 +83,30 @@ If `cargo` is not on your `PATH`, install it with rustup or prefix commands with
 
 ```
 engine/                 pure Rust, no I/O
-  domain.rs             Recipe, User, Interest, Origin
-  taxonomy.rs           ~113 ingredients, 18 cuisines, 11 formats, 158 tags
-  generator.rs          deterministic recipe grammar + diet/time constraints + SVG covers
+  domain.rs             Recipe, User, Interest, Origin, Analysis
+  taxonomy.rs           ~113 ingredients, 18 cuisines, 13 formats, 159 tags, filter metadata
+  generator.rs          deterministic recipe grammar + diet/time/filter constraints + SVG covers
+  analysis.rs           ingredient parsing, nutrition table, dish/technique/diet inference, uploads
+  filters.rs            diet/macro/time/dish/technique filter model + describe/matches
   seed.rs               560 seed recipes, 14 taste clusters, 200 users, 5 demo presets
-  store.rs              in-memory state, IDF, likes, profiles
-  recommend.rs          vectors, cosine, routing, CF + MMR, generation, provenance
+  store.rs              in-memory state, IDF, likes, profiles, uploads, sessions, snapshot
+  recommend.rs          vectors, cosine, routing, CF + MMR, generation, provenance (filter-aware)
   eval.rs               80/20 hold-out, retrieval + generation metrics, threshold sweep
-  api_types.rs          camelCase DTOs shared with the UI
+  api_types.rs          camelCase DTOs shared with the UI (filters, sessions, uploads)
 server/                 Axum HTTP API, serves ui/dist with SPA fallback
   persist.rs            JSON snapshot autosave (data/state.json)
 ui/                     React 19 + TypeScript + Vite
-  src/App.tsx           app shell, feed state, like/profile mutations
-  src/components/       sidebar, masonry cards, recipe modal, debug panel, eval charts
+  src/App.tsx           app shell, session gate, feed state, filters, uploads
+  src/components/       login, sidebar + filters, cards, recipe modal, upload/community/saved modals
 scripts/dev.sh          Vite + Axum concurrently
+Dockerfile              multi-stage UI + Rust build, data volume
+docker-compose.yml      one-command alpha deployment
 ```
 
-No database. One process, one in-memory `Store`. Runtime state (generated recipes, saves,
-profiles) is snapshotted to `data/state.json` once a second and restored on boot, so a restart
-keeps the demo where you left it. `POST /api/reset` deletes the snapshot and rebuilds the
-deterministic seed.
+No database. One process, one in-memory `Store`. Runtime state (generated recipes, uploads, saves,
+custom profiles, sessions, counters) is snapshotted to `data/state.json` once a second and restored
+on boot, so a restart keeps the demo where you left it. `POST /api/reset` deletes the snapshot and
+rebuilds the deterministic seed.
 
 ## How the feed is built
 
@@ -115,6 +129,76 @@ deterministic seed.
 
 Every card carries `reason.kind` (`collaborative`, `generated`, `synthesis`, `popular`) and a
 human-readable sentence. Generated cards also record which tags they were built from.
+
+## Filters
+
+The sidebar exposes a filter model that applies to **both** borrowed and generated cards, so a
+filtered feed never has to fall back to unfiltered content:
+
+| Filter | Field | Notes |
+| --- | --- | --- |
+| Diet | `diet` | `any`, `vegan`, `vegetarian`, `pescatarian`, `non-veg` |
+| Free-from | `glutenFree`, `dairyFree` | implied by declared upload diets |
+| Macros (per serving) | `maxKcal`, `minProtein`, `maxCarbs`, `maxFat` | `0` means unset |
+| Time | `maxTime` | minutes; `0` means unset |
+| Dish | `dish` | `skillet`, `bowl`, `traybake`, `soup`, `salad`, `wrap`, `pasta`, `noodles`, `curry`, `stew`, `sandwich`, `grill`, `bake` |
+| Technique | `technique` | `sheet-pan`, `one-pan`, `grilling`, `baking`, `slow-cook`, `steaming`, `fermenting`, `no-cook`, `meal-prep` |
+| Diet shortcuts | `lowCarb`, `highProtein` | macro-threshold presets |
+
+Filters ride along as query params on `/feed` and `/community`. In the generator they become hard
+constraints on diet, time and dish, and soft re-scoring for technique/macros; in CF they filter
+candidate items. The active filter set is echoed in the feed header, and clearing it restores the
+default routing.
+
+## Analysis: dish, technique, macros
+
+`engine::analysis` reads a recipe (seeded or uploaded) and derives:
+
+- **Dish type** — from the archetype plus ingredient/method signals (`salad`, `soup`, `stew`, …).
+- **Technique** — `sheet-pan`, `one-pan`, `grilling`, `baking`, `slow-cook`, `steaming`, `raw`, …
+- **Diet flags** — vegan / vegetarian / pescatarian, gluten-free, dairy-free, low-carb, high-protein,
+  with explicit declared diets on uploads taking precedence over inference.
+- **Per-serving macros** — kcal, protein, carbs, fat, fibre, computed from a small per-100 g
+  nutrition table and the parsed quantities (`400 g`, `2 tbsp`, `1 tin`, `2 cloves`, …), divided by
+  the recipe's servings.
+- **Key ingredients and difficulty** — used for the "engine read" panel and the modal.
+
+Every seed recipe is backfilled on load, so the numbers are available for the whole corpus without
+recomputing at request time. `POST /api/recipes/analyze` exposes the same result for a draft, which
+is what powers the live preview in the upload form. Quantities are estimates, not lab measurements.
+
+## Sharing your own recipes
+
+Signed-in cooks can open **Share recipe** and paste a title, ingredients (one per line), method and
+optional declared diets. While they type, the form calls `/api/recipes/analyze` (debounced) and shows
+the inferred dish, technique, diet and macros; on submit, `POST /api/users/{id}/recipes` validates the
+draft, runs the same analysis, stores it with `origin = uploaded`, and makes it public immediately.
+
+Uploads behave differently from generated cards on purpose:
+
+- Generated cards are private until saved (see below); uploads are **public at creation** and show up
+  in `/api/community` newest-first.
+- They enter collaborative filtering like any shared item, so cooks with similar taste can receive
+  them.
+- `Stats.uploaded` counts them separately, and the community browser reports uploads vs. seeded items.
+
+The **Community** modal lists the corpus filtered by the active filters. Opening a community card
+uses the normal recipe modal, including the engine read; saving it adds it to your shelf.
+
+## Passwordless sign-in
+
+This is an alpha identity layer, not real authentication:
+
+1. `POST /api/auth/login` with `{ identifier }` — an id, name or slug — finds the user and issues a
+   random session token. The token is stored in the snapshot alongside the user index.
+2. The UI keeps `{ token, userId }` in `localStorage`, sends `Authorization: Bearer <token>` (or
+   `x-simmer-token`) on mutations, and validates it with `GET /api/auth/me` on load.
+3. `POST /api/auth/logout` drops the session. Likes, profile edits and uploads require a token that
+   matches the `{id}` in the path, so you cannot mutate another cook's shelf by guessing an id.
+
+**Do not treat this as security.** Anyone can log in as any existing handle, and tokens are bearer
+strings in a JSON file. It is enough to keep an alpha's friends from accidentally editing each
+other's profiles in a demo.
 
 ## Offline evaluation
 
@@ -160,11 +244,20 @@ All payloads are camelCase. `POST /api/reset` restores the deterministic seed st
 | GET | `/api/users/{id}/feed?threshold=0.45&mode=hybrid&seed=7&page=12&synthesis=true` | feed + debug + metrics |
 | GET | `/api/users/{id}/neighbors?threshold=0.45` | similarity histogram and qualified neighbours |
 | GET | `/api/users/{id}/saved` | the user's shelf, newest first |
-| POST | `/api/users/{id}/likes` | `{ itemId, liked }` |
-| PUT | `/api/users/{id}/profile` | `{ interests: [{ tag, weight }] }` |
+| POST | `/api/users/{id}/likes` | `{ itemId, liked }` — needs a matching token |
+| PUT | `/api/users/{id}/profile` | `{ interests: [{ tag, weight }] }` — needs a matching token |
+| POST | `/api/users/{id}/recipes` | `UploadDraft` → analysed, public upload — needs a matching token |
 | POST | `/api/users` | `{ name, interests }` → cold-start user |
+| POST | `/api/auth/login` | `{ identifier }` → session token + user summary |
+| GET | `/api/auth/me` | validate the bearer token |
+| POST | `/api/auth/logout` | drop the session |
+| POST | `/api/recipes/analyze` | `UploadDraft` → `Analysis` (dish, technique, macros, diet) |
+| GET | `/api/community?limit=48&diet=…&maxKcal=…` | public corpus, newest uploads first, filtered |
 | GET | `/api/metrics?userId=…&threshold=…` | corpus-level metrics |
 | POST | `/api/eval?threshold=0.45&page=10` | hold-out evaluation report |
+
+Feed and community filters use the same query names as the UI model (`diet`, `glutenFree`,
+`lowCarb`, `maxTime`, `maxKcal`, `minProtein`, `maxCarbs`, `maxFat`, `dish`, `technique`).
 
 `mode` accepts `cf`, `hybrid`, `gen`. Generated recipes get IDs like `gen-u-maya-…` and are written
 back into the corpus so later requests can like and re-rank them.
@@ -194,7 +287,46 @@ false positives to the retrieval metrics.
 Saving a *seed* recipe is just a bookmark; it was always public.
 
 State is persisted as one JSON snapshot (`data/state.json`, override with `SIMMER_DATA=…`) written
-atomically via `state.json.tmp` + rename. `/api/reset` removes the file and reseeds.
+atomically via `state.json.tmp` + rename. Snapshot `v2` also carries uploads, sessions and the upload
+counter; `v1` files are loaded and backfilled (analysis is derived for every recipe). `/api/reset`
+removes the file and reseeds.
+
+## Deploying for alpha
+
+The repo ships a multi-stage `Dockerfile` (Node builds the UI, Rust builds the server, the runtime
+image is Debian slim) and a `docker-compose.yml` that mounts a named volume at `/data`.
+
+```bash
+# build + run on http://localhost:8080
+docker compose up --build -d
+
+# logs
+docker compose logs -f simmer
+
+# stop, keeping the snapshot volume
+docker compose down
+
+# stop and wipe generated recipes / uploads / profiles
+docker compose down -v
+```
+
+The container listens on `0.0.0.0:3000` and is published on `SIMMER_PORT` (default `8080`). Behind a
+reverse proxy, forward to that port; the app is a single SPA plus `/api`, so no websockets or extra
+services are needed.
+
+Configuration (all optional):
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `HOST` / `SIMMER_HOST` | `127.0.0.1` (image sets `0.0.0.0`) | bind address |
+| `PORT` / `SIMMER_PORT` | `3000` | bind port |
+| `SIMMER_DATA` | `data/state.json` (image: `/data/state.json`) | snapshot file |
+| `SIMMER_UI` | `<repo>/ui/dist` (image: `/app/ui/dist`) | static bundle directory |
+| `SIMMER_TRACE` | unset | log every generated recipe |
+
+Persist the `/data` volume, otherwise uploads and sessions vanish on redeploy. The snapshot is
+single-writer: run **one** replica. There is no database, no migration path and no auth beyond the
+token handshake — this is sized for a handful of friends, not a public launch.
 
 ## Runtime logs
 
@@ -243,6 +375,11 @@ serialisation, which dominates in the debug build; the engine's own work is `tot
   high thresholds and for niche profiles.
 - **Generated items pollute later metrics** once written back into the pool. That is intended
   (a real system would index them), but it means eval numbers drift slightly across runs.
+- **Estimated nutrition.** Macros come from a small per-100 g table and parsed quantities; unusual
+  units or brand-specific ingredients will be off. There is no image or language model anywhere.
+- **Identity, not authentication.** Passwordless tokens are for a friends-and-family alpha only.
+- **One writer.** The JSON snapshot is atomically replaced by a single process; do not scale it
+  horizontally.
 
 ## Tests
 
@@ -251,7 +388,15 @@ make test
 ```
 
 - `generator::tests::*` — determinism, diet constraints, non-empty ingredients/steps.
+- `filters::tests::*` — default filters match everything; diet filters are strict.
+- `analysis` / upload tests — quantity parsing, inferred dish/technique, vegan and declared diets.
+- `store::tests::*` — user lookup, sessions and upload counters.
 - `eval::tests::eval_runs_and_has_expected_shape` — report shape and NDCG bounds.
 - `tests/routing.rs` — Maya clears `x = 0.45`; Nia does not, so the router must generate.
+- `tests/sharing.rs` — snapshot round-trip and cross-user reachability of saved generated cards.
+- `tests/features.rs` — filtered generation (including non-veg overriding a plant-forward profile),
+  high-protein filtering, filter-keyed generation under a shared seed, impossible filters leaving
+  slots empty instead of leaking, public uploads, session persistence through a snapshot, filter
+  serialisation, and unchanged cold-start routing.
 
 The routing test is the executable version of the prototype's core claim.

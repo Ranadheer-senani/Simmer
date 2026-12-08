@@ -60,11 +60,15 @@ async fn main() {
     });
 
     let app = api::router(state);
+    let host = std::env::var("HOST")
+        .or_else(|_| std::env::var("SIMMER_HOST"))
+        .unwrap_or_else(|_| "127.0.0.1".to_string());
     let port: u16 = std::env::var("PORT")
+        .or_else(|_| std::env::var("SIMMER_PORT"))
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(3000);
-    let addr = format!("127.0.0.1:{port}");
+    let addr = format!("{host}:{port}");
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .unwrap_or_else(|err| panic!("failed to bind {addr}: {err}"));

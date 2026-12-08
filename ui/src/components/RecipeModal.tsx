@@ -12,6 +12,12 @@ interface Props {
   onLike: (card: FeedCard) => void;
 }
 
+const ORIGIN_LABEL: Record<string, string> = {
+  generated: "generated",
+  uploaded: "shared",
+  seed: "community",
+};
+
 export function RecipeModal({
   card,
   tagLabels,
@@ -24,6 +30,7 @@ export function RecipeModal({
   const authorName = userNames[recipe.author];
   const fromAnotherCook =
     recipe.origin === "generated" && recipe.author !== activeUserId && Boolean(authorName);
+  const analysis = recipe.analysis;
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -49,7 +56,15 @@ export function RecipeModal({
 
         <div className="modal-body">
           <div className={`reason reason-${reason.kind}`}>
-            <span aria-hidden>{reason.kind === "collaborative" ? "👥" : reason.kind === "synthesis" ? "🧪" : reason.kind === "popular" ? "🔥" : "✨"}</span>
+            <span aria-hidden>
+              {reason.kind === "collaborative"
+                ? "👥"
+                : reason.kind === "synthesis"
+                  ? "🧪"
+                  : reason.kind === "popular"
+                    ? "🔥"
+                    : "✨"}
+            </span>
             <span>{reason.text}</span>
           </div>
 
@@ -61,11 +76,50 @@ export function RecipeModal({
             <span>🍽 serves {recipe.servings}</span>
             <span>🍳 {prettyTag(recipe.archetype)}</span>
             <span>🌍 {prettyTag(recipe.cuisine)}</span>
+            {recipe.origin === "uploaded" && authorName && (
+              <span>👤 shared by {authorName}</span>
+            )}
             {fromAnotherCook && <span>👤 composed for {authorName}</span>}
             <span className={`origin-pill ${recipe.origin}`}>
-              {recipe.origin === "generated" ? "generated" : "community"}
+              {ORIGIN_LABEL[recipe.origin] ?? recipe.origin}
             </span>
           </div>
+
+          {analysis && analysis.macros.kcal > 0 && (
+            <div className="modal-macros">
+              <Macro label="kcal" value={analysis.macros.kcal} />
+              <Macro label="protein" value={`${analysis.macros.protein} g`} />
+              <Macro label="carbs" value={`${analysis.macros.carbs} g`} />
+              <Macro label="fat" value={`${analysis.macros.fat} g`} />
+              <Macro label="fibre" value={`${analysis.macros.fiber} g`} />
+              <span className="macro-per">per serving</span>
+            </div>
+          )}
+
+          {analysis && (
+            <section className="modal-section analysis-section">
+              <h3>Engine read</h3>
+              <div className="analysis-flags">
+                <span className="badge">{prettyTag(analysis.dishType)}</span>
+                <span className="badge">{prettyTag(analysis.technique)}</span>
+                <span className="badge">{analysis.dietKind}</span>
+                {analysis.glutenFree && <span className="badge">gluten free</span>}
+                {analysis.dairyFree && <span className="badge">dairy free</span>}
+                {analysis.lowCarb && <span className="badge">low carb</span>}
+                {analysis.highProtein && <span className="badge">high protein</span>}
+              </div>
+              {analysis.keyIngredients.length > 0 && (
+                <p className="analysis-note">
+                  Key ingredients:{" "}
+                  {analysis.keyIngredients
+                    .map((id) => tagLabels[id] ?? prettyTag(id))
+                    .join(", ")}
+                  . Difficulty: {analysis.difficulty}.
+                  {analysis.estimated ? " Macros are estimated from the text." : ""}
+                </p>
+              )}
+            </section>
+          )}
 
           {sources.length > 0 && (
             <section className="modal-section">
@@ -97,6 +151,17 @@ export function RecipeModal({
                 {fromAnotherCook
                   ? ` ${authorName} saved this card, which is how it can reach other cooks with similar taste.`
                   : ""}
+              </p>
+            </section>
+          )}
+
+          {recipe.origin === "uploaded" && (
+            <section className="modal-section">
+              <h3>From the community</h3>
+              <p>
+                {authorName ?? "A Simmer cook"} shared this recipe. Simmer inferred the dish,
+                technique, dietary flags and macros from the ingredient and method text, so the
+                numbers are estimates rather than lab measurements.
               </p>
             </section>
           )}
@@ -140,6 +205,15 @@ export function RecipeModal({
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function Macro({ label, value }: { label: string; value: number | string }) {
+  return (
+    <div className="macro-cell">
+      <strong>{value}</strong>
+      <span>{label}</span>
     </div>
   );
 }

@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
+use crate::analysis::{self, Analysis};
 use crate::domain::{Cover, Interest, Origin, Recipe};
+use crate::filters::Filters;
 use crate::rng::Rng;
 use crate::taxonomy::*;
 
@@ -22,6 +24,7 @@ pub struct Prefs {
     pub spicy: bool,
     pub quick: bool,
     pub project: bool,
+    pub non_veg: bool,
     pub mood: Option<String>,
 }
 
@@ -66,8 +69,42 @@ pub fn prefs_from(profile: &HashMap<String, f32>) -> Prefs {
         spicy: weight(profile, "spicy") >= 0.3,
         quick: weight(profile, "quick") >= 0.35,
         project: weight(profile, "weekend") >= 0.5,
+        non_veg: false,
         mood,
     }
+}
+
+fn prefs_with_filters(profile: &HashMap<String, f32>, filters: &Filters) -> Prefs {
+    let mut prefs = prefs_from(profile);
+    match filters.diet_mode() {
+        Some("vegan") => prefs.diet = DietMode::Vegan,
+        Some("vegetarian") => {
+            if matches!(prefs.diet, DietMode::Omnivore | DietMode::Pescatarian) {
+                prefs.diet = DietMode::Vegetarian;
+            }
+        }
+        Some("pescatarian") => {
+            if prefs.diet == DietMode::Omnivore {
+                prefs.diet = DietMode::Pescatarian;
+            }
+        }
+        Some("non-veg") => {
+            // An explicit non-veg request overrides a plant-based profile
+            // preference; otherwise the generator would keep picking cheese
+            // and eggs and the card would fail the filter.
+            prefs.diet = DietMode::Omnivore;
+            prefs.non_veg = true;
+        }
+        _ => {}
+    }
+    prefs.gluten_free |= filters.gluten_free;
+    prefs.dairy_free |= filters.dairy_free;
+    prefs.low_carb |= filters.low_carb;
+    prefs.high_protein |= filters.high_protein;
+    if filters.max_time > 0 && filters.max_time <= 25 {
+        prefs.quick = true;
+    }
+    prefs
 }
 
 pub fn ingredient_allowed(i: &Ingredient, p: &Prefs) -> bool {
@@ -154,10 +191,33 @@ fn choose_arch(
     cuisine: &CuisineProfile,
     profile: &HashMap<String, f32>,
     prefs: &Prefs,
+    filters: &Filters,
 ) -> &'static ArchetypeProfile {
+    if !filters.dish.is_empty() {
+        if let Some(forced) = archetype(&filters.dish) {
+            return forced;
+        }
+    }
+    let technique_allowed: Option<&[&str]> = match filters.technique.as_str() {
+        "one-pan" => Some(&["skillet", "pasta", "noodles"]),
+        "sheet-pan" => Some(&["traybake"]),
+        "no-cook" => Some(&["salad", "wrap", "sandwich"]),
+        "slow-cook" => Some(&["stew", "curry", "soup"]),
+        "meal-prep" => Some(&["bowl"]),
+        "grilling" => Some(&["grill"]),
+        "baking" => Some(&["bake"]),
+        "steaming" => Some(&["bowl", "soup"]),
+        "fermenting" => Some(&["salad", "wrap"]),
+        _ => None,
+    };
     let mut weights: Vec<f32> = ARCHETYPES
         .iter()
         .map(|a| {
+            if let Some(allowed) = technique_allowed {
+                if !allowed.contains(&a.id) {
+                    return 0.0;
+                }
+            }
             let mut w = arch_affinity(cuisine.id, a.id);
             let technique =
                 weight(profile, "one-pan") * if matches!(a.id, "skillet" | "pasta" | "noodles" | "curry") { 1.0 } else { 0.0 }
@@ -293,6 +353,8 @@ fn title_for(c: &Comp) -> String {
         "noodles" => format!("{} {} {} with {}", cuisine, protein, base, veg),
         "stew" => format!("{} {} & {} Stew", spice, protein, veg),
         "sandwich" => format!("{} Sandwich with {} & {}", protein, veg, sauce),
+        "grill" => format!("Charred {} & {} with {}", protein, veg, finish),
+        "bake" => format!("Baked {} & {} with {}", protein, veg, spice),
         _ => format!("{} {} with {}", protein, veg, cuisine),
     }
 }
@@ -402,6 +464,22 @@ fn steps_for(c: &Comp) -> Vec<String> {
             "Spread {sauce} on the toast.",
             "Layer with the {protein} and vegetables; finish with {finish}.",
         ],
+        "grill" => &[
+            "Heat a grill or griddle pan until smoking hot.",
+            "Toss {veg} and {veg2} with {oil}, {spice}, and salt.",
+            "Grill the {protein} for 4–5 minutes per side, until charred.",
+            "Grill the vegetables until tender and marked, about 6 minutes.",
+            "Rest the {protein}, then slice and arrange with the vegetables.",
+            "Spoon over {sauce} and finish with {finish} and {acid}.",
+        ],
+        "bake" => &[
+            "Heat the oven to 200°C / 400°F and oil a baking dish.",
+            "Toss {veg} and {veg2} with {oil}, {spice}, and salt.",
+            "Layer the vegetables and {protein} in the dish.",
+            "Pour over {sauce} and cover with foil.",
+            "Bake for 25–30 minutes, then uncover and bake 10 minutes more.",
+            "Finish with {finish} and a squeeze of {acid}.",
+        ],
         _ => &[
             "Warm {oil} in a pan and add {aroma}.",
             "Add {protein}, {veg}, and {spice}; cook until browned.",
@@ -421,7 +499,8 @@ fn mood_label(c: &Comp) -> String {
     match c.arch.id {
         "stew" | "soup" | "curry" => "comforting".to_string(),
         "salad" | "wrap" => "bright".to_string(),
-        "traybake" => "caramelized".to_string(),
+        "traybake" | "grill" => "caramelized".to_string(),
+        "bake" => "cozy".to_string(),
         _ => "weeknight".to_string(),
     }
 }
@@ -439,6 +518,8 @@ fn technique_tag(c: &Comp) -> &'static str {
             }
         }
         "bowl" => "meal-prep",
+        "grill" => "grilling",
+        "bake" => "baking",
         _ => "one-pan",
     }
 }
@@ -453,6 +534,7 @@ fn build_tags(c: &Comp, ings: &[&Ingredient]) -> (Vec<String>, Vec<String>) {
     };
 
     push(&mut tags, c.cuisine.id);
+    push(&mut tags, c.arch.id);
     if fits(DietMode::Vegan, ings) {
         push(&mut diet, "vegan");
     } else if fits(DietMode::Vegetarian, ings) {
@@ -531,10 +613,21 @@ pub fn generate(
     seed: u64,
     origin: Origin,
 ) -> Recipe {
+    generate_with(profile, author, id, seed, origin, &Filters::default())
+}
+
+pub fn generate_with(
+    profile: &HashMap<String, f32>,
+    author: &str,
+    id: &str,
+    seed: u64,
+    origin: Origin,
+    filters: &Filters,
+) -> Recipe {
     let mut rng = Rng::new(seed);
-    let prefs = prefs_from(profile);
+    let prefs = prefs_with_filters(profile, filters);
     let cuisine = choose_cuisine(&mut rng, profile);
-    let arch = choose_arch(&mut rng, cuisine, profile, &prefs);
+    let arch = choose_arch(&mut rng, cuisine, profile, &prefs, filters);
 
     let mut used: Vec<&'static str> = Vec::new();
 
@@ -542,7 +635,16 @@ pub fn generate(
     let protein_fallback: &[&'static str] = &[
         "tofu", "lentils", "chickpeas", "whitebeans", "blackbeans", "mushroom", "eggs", "paneer", "tempeh",
     ];
-    let protein = pick_or(&mut rng, cuisine.proteins, protein_fallback, &prefs, &used);
+    let protein = if prefs.non_veg {
+        let meats: &[&str] = &[
+            "chicken", "beef", "pork", "lamb", "bacon", "salmon", "shrimp", "whitefish", "tuna",
+        ];
+        pick_one(&mut rng, meats, &prefs, &used)
+            .or_else(|| pick_one(&mut rng, cuisine.proteins, &prefs, &used))
+            .unwrap_or_else(|| ingredient("chicken").expect("chicken"))
+    } else {
+        pick_or(&mut rng, cuisine.proteins, protein_fallback, &prefs, &used)
+    };
     used.push(protein.id);
 
     // Base (only for formats that sit on one).
@@ -626,7 +728,10 @@ pub fn generate(
     if prefs.project {
         time = time.max(40);
     }
-    let time = (((time.max(10) + 2) / 5) * 5) as u32;
+    let mut time = (((time.max(10) + 2) / 5) * 5) as u32;
+    if filters.max_time > 0 {
+        time = time.min(filters.max_time.max(5));
+    }
 
     let comp = Comp {
         cuisine,
@@ -705,7 +810,7 @@ pub fn generate(
     based_on.sort();
     based_on.truncate(8);
 
-    Recipe {
+    let mut recipe = Recipe {
         id: id.to_string(),
         title,
         blurb,
@@ -725,7 +830,14 @@ pub fn generate(
         based_on,
         seed,
         cover,
-    }
+        analysis: Analysis::default(),
+    };
+    let mut analysis = analysis::analyze(&recipe);
+    analysis.dish_type = comp.arch.id.to_string();
+    analysis.technique = technique_tag(&comp).to_string();
+    analysis.estimated = false;
+    recipe.analysis = analysis;
+    recipe
 }
 
 #[cfg(test)]

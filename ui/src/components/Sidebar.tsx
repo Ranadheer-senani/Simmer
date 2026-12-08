@@ -1,6 +1,7 @@
-import type { BootstrapResponse, FeedResponse, Interest, Mode } from "../types";
+import type { BootstrapResponse, FeedResponse, Filters, Interest, Mode } from "../types";
 import { initials } from "../api";
 import { DebugPanel } from "./DebugPanel";
+import { FiltersPanel } from "./FiltersPanel";
 import { TagPicker } from "./TagPicker";
 
 interface Props {
@@ -10,16 +11,21 @@ interface Props {
   threshold: number;
   mode: Mode;
   synthesis: boolean;
+  filters: Filters;
   refreshing: boolean;
   onUser: (id: string) => void;
   onThreshold: (value: number) => void;
   onMode: (mode: Mode) => void;
   onSynthesis: (value: boolean) => void;
+  onFilters: (filters: Filters) => void;
   onToggleTag: (tag: string) => void;
   onCreate: () => void;
   onSaved: () => void;
+  onCommunity: () => void;
+  onUpload: () => void;
   onRefresh: () => void;
   onReset: () => void;
+  onLogout: () => void;
 }
 
 const MODES: { id: Mode; label: string; hint: string }[] = [
@@ -35,16 +41,21 @@ export function Sidebar({
   threshold,
   mode,
   synthesis,
+  filters,
   refreshing,
   onUser,
   onThreshold,
   onMode,
   onSynthesis,
+  onFilters,
   onToggleTag,
   onCreate,
   onSaved,
+  onCommunity,
+  onUpload,
   onRefresh,
   onReset,
+  onLogout,
 }: Props) {
   const presets = boot.users.filter((u) => boot.presets.includes(u.id));
   const community = boot.users.filter((u) => !boot.presets.includes(u.id));
@@ -54,7 +65,12 @@ export function Sidebar({
   return (
     <aside className="sidebar">
       <div className="panel profile-panel">
-        <div className="panel-title">Active profile</div>
+        <div className="panel-title-row">
+          <span className="panel-title">Signed in</span>
+          <button type="button" className="link-button" onClick={onLogout}>
+            Sign out
+          </button>
+        </div>
         <select className="user-select" value={userId} onChange={(event) => onUser(event.target.value)}>
           <optgroup label="Demo profiles">
             {presets.map((user) => (
@@ -94,10 +110,22 @@ export function Sidebar({
             Reset demo
           </button>
         </div>
+
+        <div className="profile-actions">
+          <button type="button" className="ghost" onClick={onUpload}>
+            ⬆ Share recipe
+          </button>
+          <button type="button" className="ghost" onClick={onCommunity}>
+            🍲 Community
+          </button>
+        </div>
+
         <button type="button" className="ghost saved-btn" onClick={onSaved}>
           ♥ Saved · {profile?.likeCount ?? 0}
         </button>
       </div>
+
+      <FiltersPanel meta={boot.filters} filters={filters} onChange={onFilters} />
 
       <div className="panel">
         <div className="panel-title-row">
@@ -182,8 +210,8 @@ export function Sidebar({
             <span>users</span>
           </div>
           <div>
-            <strong>{boot.stats.generated}</strong>
-            <span>generated</span>
+            <strong>{boot.stats.uploaded}</strong>
+            <span>uploads</span>
           </div>
           <div>
             <strong>{boot.stats.tags}</strong>

@@ -7,6 +7,7 @@ fn options(seed: u64, page_size: usize, mode: FeedMode) -> FeedOptions {
         seed,
         page_size,
         synthesis: true,
+        filters: Default::default(),
     }
 }
 
