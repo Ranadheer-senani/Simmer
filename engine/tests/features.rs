@@ -198,7 +198,6 @@ fn the_same_seed_under_different_filters_does_not_reuse_cards() {
     let second = recommend::feed(&mut store, maya, &options(salad.clone(), FeedMode::Generative, 8));
     for card in &second.cards {
         assert_eq!(card.recipe.analysis.dish_type, "salad", "{}", card.recipe.title);
-        assert_eq!(card.recipe.analysis.technique, card.recipe.analysis.technique);
     }
     assert_ne!(first.cards[0].recipe.id, second.cards[0].recipe.id);
 }
