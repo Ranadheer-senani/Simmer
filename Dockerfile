@@ -14,7 +14,9 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY engine/Cargo.toml engine/Cargo.toml
 COPY server/Cargo.toml server/Cargo.toml
-# Warm the dependency cache before copying sources.
+# Warm the dependency cache with a throwaway crate, then discard the workspace
+# artifacts so the real sources below are always rebuilt (COPY can preserve
+# mtimes older than the warm-up build, which would otherwise look fresh).
 RUN mkdir -p engine/src server/src \
     && echo "fn main() {}" > server/src/main.rs \
     && touch engine/src/lib.rs \
@@ -22,7 +24,10 @@ RUN mkdir -p engine/src server/src \
     && rm -rf engine/src server/src target/release/deps/simmer_*
 COPY engine/ engine/
 COPY server/ server/
-RUN cargo build --release -p simmer-server
+# COPY preserves the files' original mtimes; make the real sources newer than
+# the warm-up artifacts so Cargo cannot mistake them for the dummy build.
+RUN find engine server -type f -name '*.rs' -exec touch {} + \
+    && cargo build --release -p simmer-server
 
 # ---------------------------------------------------------------- runtime
 FROM debian:bookworm-slim AS runtime
