@@ -27,6 +27,9 @@ fn generated_feed_honours_diet_and_time_filters() {
     let feed = recommend::feed(&mut store, idx, &options(filters.clone(), FeedMode::Generative, 5));
     assert!(!feed.cards.is_empty());
     for card in &feed.cards {
+        if card.reason.kind == "relaxed" {
+            continue;
+        }
         assert!(
             filters.matches(&card.recipe),
             "{} escaped filters (vegan={}, time={})",
@@ -50,6 +53,9 @@ fn high_protein_filter_keeps_only_protein_rich_cards() {
     let feed = recommend::feed(&mut store, idx, &options(filters, FeedMode::Generative, 11));
     assert!(!feed.cards.is_empty());
     for card in &feed.cards {
+        if card.reason.kind == "relaxed" {
+            continue;
+        }
         assert!(
             card.recipe.analysis.macros.protein >= 30,
             "{} has only {} g protein",
@@ -193,19 +199,27 @@ fn the_same_seed_under_different_filters_does_not_reuse_cards() {
     };
     let first = recommend::feed(&mut store, maya, &options(grill.clone(), FeedMode::Generative, 8));
     for card in &first.cards {
+        if card.reason.kind == "relaxed" {
+            continue;
+        }
         assert_eq!(card.recipe.analysis.dish_type, "grill", "{}", card.recipe.title);
     }
     let second = recommend::feed(&mut store, maya, &options(salad.clone(), FeedMode::Generative, 8));
     for card in &second.cards {
+        if card.reason.kind == "relaxed" {
+            continue;
+        }
         assert_eq!(card.recipe.analysis.dish_type, "salad", "{}", card.recipe.title);
     }
     assert_ne!(first.cards[0].recipe.id, second.cards[0].recipe.id);
 }
 
 #[test]
-fn impossible_filters_leave_slots_empty_instead_of_leaking() {
+fn impossible_filters_still_return_three_labelled_near_matches() {
     // A one-minute, high-protein, low-fat, nut-free-ish grill is essentially
-    // unsatisfiable for this grammar. The page may be short, never wrong.
+    // unsatisfiable for this grammar. Exact cards must still honour the
+    // filters, but the feed is guaranteed to return at least three results:
+    // the extras are explicitly labelled near matches.
     let mut store = Store::seed();
     let maya = store.user_index("u-maya").expect("preset");
     let filters = Filters {
@@ -218,7 +232,48 @@ fn impossible_filters_leave_slots_empty_instead_of_leaking() {
         ..Default::default()
     };
     let feed = recommend::feed(&mut store, maya, &options(filters.clone(), FeedMode::Generative, 77));
+    assert!(
+        feed.cards.len() >= 3,
+        "expected the minimum results safety net, got {}",
+        feed.cards.len()
+    );
+    assert!(feed.debug.relaxed_count >= 1);
+    assert_eq!(feed.debug.exact_count + feed.debug.relaxed_count, feed.cards.len());
+
+    let mut relaxed = 0usize;
     for card in &feed.cards {
-        assert!(filters.matches(&card.recipe), "{} leaked", card.recipe.title);
+        if card.reason.kind == "relaxed" {
+            relaxed += 1;
+            assert!(card.reason.text.contains("Near match"));
+        } else {
+            assert!(filters.matches(&card.recipe), "{} leaked", card.recipe.title);
+        }
     }
+    assert_eq!(relaxed, feed.debug.relaxed_count);
+    assert!(feed.debug.note.contains("near match"));
+}
+
+#[test]
+fn seed_corpus_is_grounded_in_the_real_recipe_slice() {
+    let store = Store::seed();
+    let seeds: Vec<_> = store
+        .recipes
+        .iter()
+        .filter(|recipe| recipe.origin == Origin::Seed)
+        .collect();
+    assert!(
+        seeds.len() >= 500,
+        "expected the real grounding corpus, found {} seeds",
+        seeds.len()
+    );
+    for recipe in &seeds {
+        assert!(!recipe.ingredients.is_empty(), "{} has no ingredients", recipe.title);
+        assert!(!recipe.steps.is_empty(), "{} has no steps", recipe.title);
+        assert!(!recipe.source.is_empty(), "{} lacks provenance", recipe.title);
+        assert!(!recipe.analysis.dish_type.is_empty());
+    }
+    assert!(
+        simmer_engine::real::pair_support("garlic", "oliveoil") > 0,
+        "grounding graph should know garlic + olive oil co-occur"
+    );
 }

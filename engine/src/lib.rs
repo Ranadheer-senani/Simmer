@@ -4,6 +4,7 @@ pub mod domain;
 pub mod eval;
 pub mod filters;
 pub mod generator;
+pub mod real;
 pub mod recommend;
 pub mod rng;
 pub mod seed;

@@ -63,7 +63,9 @@ export function RecipeModal({
                   ? "🧪"
                   : reason.kind === "popular"
                     ? "🔥"
-                    : "✨"}
+                    : reason.kind === "relaxed"
+                      ? "≈"
+                      : "✨"}
             </span>
             <span>{reason.text}</span>
           </div>
@@ -83,6 +85,7 @@ export function RecipeModal({
             <span className={`origin-pill ${recipe.origin}`}>
               {ORIGIN_LABEL[recipe.origin] ?? recipe.origin}
             </span>
+            {recipe.source && <span className="origin-pill grounded">grounded</span>}
           </div>
 
           {analysis && analysis.macros.kcal > 0 && (
@@ -151,6 +154,26 @@ export function RecipeModal({
                 {fromAnotherCook
                   ? ` ${authorName} saved this card, which is how it can reach other cooks with similar taste.`
                   : ""}
+              </p>
+            </section>
+          )}
+
+          {recipe.source && (
+            <section className="modal-section">
+              <h3>Grounded source</h3>
+              <p>
+                This recipe is adapted from {recipe.source}. The prototype embeds a curated slice
+                of real recipe text at build time; it does not call a model or a recipe API at
+                runtime.
+                {recipe.sourceUrl && (
+                  <>
+                    {" "}
+                    <a href={recipe.sourceUrl} target="_blank" rel="noreferrer">
+                      Dataset attribution
+                    </a>
+                    .
+                  </>
+                )}
               </p>
             </section>
           )}

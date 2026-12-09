@@ -1,6 +1,6 @@
 target/
 ui/node_modules/
 ui/dist/
-data/
+/data/
 .DS_Store
 *.log

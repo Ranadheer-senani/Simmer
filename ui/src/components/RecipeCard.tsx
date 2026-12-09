@@ -12,6 +12,7 @@ const REASON_ICON: Record<string, string> = {
   generated: "✨",
   synthesis: "🧪",
   popular: "🔥",
+  relaxed: "≈",
 };
 
 export function prettyTag(tag: string): string {
@@ -59,6 +60,11 @@ export function RecipeCard({ card, onOpen, onLike }: Props) {
               {prettyTag(diet)}
             </span>
           ))}
+          {recipe.source && (
+            <span className="badge badge-grounded" title={recipe.source}>
+              grounded
+            </span>
+          )}
         </div>
         <div className="card-foot">
           <span className="source-count">

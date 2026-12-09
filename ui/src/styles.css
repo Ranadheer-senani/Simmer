@@ -1192,6 +1192,11 @@ code {
   color: var(--muted);
 }
 
+.reason-relaxed {
+  background: #fdf0d2;
+  color: #7a4d05;
+}
+
 .card h3 {
   font-family: var(--display);
   font-size: 21px;
@@ -1243,6 +1248,12 @@ code {
   background: var(--sage-soft);
   border-radius: 999px;
   padding: 2px 6px;
+}
+
+.badge-grounded {
+  color: #7a4d05;
+  background: #fdf0d2;
+  cursor: help;
 }
 
 .card-foot {
@@ -2669,6 +2680,12 @@ tbody tr:last-child td {
   background: var(--sage-soft);
   color: var(--sage);
   border-color: #c9d9c0;
+}
+
+.origin-pill.grounded {
+  background: #fdf0d2;
+  color: #7a4d05;
+  border-color: #ecd7a8;
 }
 
 .modal-macros {

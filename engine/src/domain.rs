@@ -38,6 +38,12 @@ pub struct Recipe {
     pub based_on: Vec<String>,
     pub seed: u64,
     pub cover: Cover,
+    /// Human-readable provenance for grounded recipes (empty for generated
+    /// cards). Older snapshots omit these fields.
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub source_url: String,
     /// Derived dish type, technique, diet class and per-serving nutrition.
     /// Older snapshots omit this and are re-analysed on load.
     #[serde(default)]

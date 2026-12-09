@@ -102,10 +102,20 @@ pub fn analyze_parts(
 ) -> Analysis {
     let servings = servings.max(1) as f32;
     let mut flags: u16 = 0;
+    // Some real recipe records list only the brine/marinade in the ingredient
+    // block and put the protein in the title ("Cider-Brined Turkey"). Scan the
+    // title too so a vegan filter cannot serve that recipe.
+    flags |= text_flags(title);
     let mut totals = Totals::default();
     let mut key: Vec<(f32, String)> = Vec::new();
 
     for line in ingredients {
+        // Scan the raw line for animal/dairy/gluten words even when it also
+        // contains a known taxonomy ingredient. A line like "can tuna in olive
+        // oil" matches "olive oil" as the longest label; without this scan the
+        // tuna would disappear from the diet classification.
+        let line_flags = text_flags(line);
+        flags |= line_flags;
         if let Some(ing) = match_ingredient(line) {
             flags |= ing.flags;
             let grams = match quantity(line) {
@@ -118,16 +128,17 @@ pub fn analyze_parts(
             totals.add(nut, grams);
             key.push((grams, ing.id.to_string()));
         } else {
-            flags |= text_flags(line);
             // Unknown free-text line: treat as a generic ingredient, scaled by
-            // any gram figure we can find.
+            // any gram figure we can find. When the words look like meat, fish
+            // or dairy, use that nutrition profile instead of a generic one so
+            // uploads do not report 5 g of protein for a pound of steak.
             if !is_ignorable(line) {
                 let grams = match quantity(line) {
                     Some(Quantity::Grams(g)) => g.clamp(0.0, 2000.0),
                     Some(Quantity::Count(n)) => (n * 100.0).clamp(0.0, 2000.0),
                     None => 100.0,
                 };
-                totals.add(Nut::new(100.0, 8.0, 8.0, 4.0, 2.0), grams);
+                totals.add(nutrition_for_flags(line_flags), grams);
             }
         }
     }
@@ -479,6 +490,8 @@ pub fn build_upload(
         based_on: Vec::new(),
         seed,
         cover,
+        source: String::new(),
+        source_url: String::new(),
         analysis,
     })
 }
@@ -512,6 +525,12 @@ fn match_ingredient(line: &str) -> Option<&'static Ingredient> {
         })
         .max_by_key(|(score, _)| *score)
         .map(|(_, ing)| ing)
+}
+
+/// Public bridge used by the grounding layer to turn a free-text ingredient
+/// line into the taxonomy id the generator reasons about.
+pub fn ingredient_id_for_line(line: &str) -> Option<&'static str> {
+    match_ingredient(line).map(|ing| ing.id)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -562,11 +581,17 @@ fn unit_grams(unit: &str) -> Option<f32> {
     Some(match unit {
         "g" | "gr" | "gram" | "grams" => 1.0,
         "kg" | "kilo" | "kilos" => 1000.0,
-        "ml" | "millilitre" | "milliliter" => 1.0,
-        "l" | "litre" | "liter" => 1000.0,
+        "ml" | "millilitre" | "milliliter" | "milliliters" => 1.0,
+        "l" | "litre" | "liter" | "liters" => 1000.0,
+        "oz" | "ounce" | "ounces" => 28.35,
+        "lb" | "lbs" | "pound" | "pounds" => 453.6,
+        "quart" | "quarts" => 946.0,
+        "pint" | "pints" => 473.0,
+        "gallon" | "gallons" => 3785.0,
         "tbsp" | "tablespoon" | "tablespoons" => 15.0,
         "tsp" | "teaspoon" | "teaspoons" => 5.0,
         "cup" | "cups" => 200.0,
+        "stick" | "sticks" => 113.0,
         "clove" | "cloves" => 3.0,
         "slice" | "slices" => 30.0,
         "head" | "heads" => 400.0,
@@ -805,25 +830,7 @@ fn per_100(id: &str) -> Nut {
         "kimchi" | "sauerkraut" => Nut::new(20.0, 1.0, 3.0, 0.0, 2.0),
         _ => {
             if let Some(ing) = ingredient(id) {
-                if ing.flags & MEAT != 0 {
-                    if ing.flags & FISH != 0 {
-                        Nut::new(150.0, 21.0, 0.0, 7.0, 0.0)
-                    } else {
-                        Nut::new(200.0, 22.0, 0.0, 13.0, 0.0)
-                    }
-                } else if ing.flags & DAIRY != 0 {
-                    Nut::new(250.0, 12.0, 5.0, 20.0, 0.0)
-                } else if ing.flags & EGG != 0 {
-                    Nut::new(155.0, 13.0, 1.0, 11.0, 0.0)
-                } else if ing.flags & LEGUME != 0 {
-                    Nut::new(130.0, 8.0, 18.0, 2.0, 6.0)
-                } else if ing.flags & CARB != 0 {
-                    Nut::new(340.0, 9.0, 72.0, 2.0, 3.0)
-                } else if ing.flags & VEG != 0 {
-                    Nut::new(35.0, 2.0, 6.0, 0.4, 3.0)
-                } else {
-                    Nut::new(45.0, 2.0, 8.0, 1.0, 2.0)
-                }
+                nutrition_for_flags(ing.flags)
             } else {
                 Nut::new(80.0, 4.0, 10.0, 3.0, 2.0)
             }
@@ -831,38 +838,312 @@ fn per_100(id: &str) -> Nut {
     }
 }
 
+/// Coarse per-100g nutrition implied by ingredient flags. Used for taxonomy
+/// ingredients without a hand-written row and for unrecognised upload lines.
+fn nutrition_for_flags(flags: u16) -> Nut {
+    if flags & MEAT != 0 {
+        if flags & FISH != 0 {
+            Nut::new(150.0, 21.0, 0.0, 7.0, 0.0)
+        } else {
+            Nut::new(200.0, 22.0, 0.0, 13.0, 0.0)
+        }
+    } else if flags & DAIRY != 0 {
+        Nut::new(250.0, 12.0, 5.0, 20.0, 0.0)
+    } else if flags & EGG != 0 {
+        Nut::new(155.0, 13.0, 1.0, 11.0, 0.0)
+    } else if flags & LEGUME != 0 {
+        Nut::new(130.0, 8.0, 18.0, 2.0, 6.0)
+    } else if flags & CARB != 0 {
+        Nut::new(340.0, 9.0, 72.0, 2.0, 3.0)
+    } else if flags & VEG != 0 {
+        Nut::new(35.0, 2.0, 6.0, 0.4, 3.0)
+    } else {
+        Nut::new(45.0, 2.0, 8.0, 1.0, 2.0)
+    }
+}
+
+/// Plant-based or lookalike phrases that contain an animal word, plus
+/// plant-based phrases that contain a dairy word. They are stripped before the
+/// scans so `coconut milk`, `peanut butter`, or `oyster mushrooms` are not
+/// flagged as animal products.
+const NON_ANIMAL_PHRASES: &[&str] = &[
+    "coconut milk",
+    "coconut cream",
+    "coconut yogurt",
+    "coconut butter",
+    "almond milk",
+    "almond cream",
+    "almond yogurt",
+    "almond butter",
+    "almond cheese",
+    "cashew milk",
+    "cashew cream",
+    "cashew yogurt",
+    "cashew butter",
+    "cashew cheese",
+    "soy milk",
+    "soy cream",
+    "soy yogurt",
+    "soy cheese",
+    "oat milk",
+    "oat cream",
+    "oat yogurt",
+    "rice milk",
+    "hemp milk",
+    "pea milk",
+    "flax milk",
+    "peanut butter",
+    "cocoa butter",
+    "apple butter",
+    "sunflower butter",
+    "shea butter",
+    "cream of coconut",
+    "cream of tartar",
+    "butter bean",
+    "butter beans",
+    "butterbean",
+    "butterbeans",
+    "vegan cheese",
+    "vegan butter",
+    "nutritional yeast",
+    "oyster mushroom",
+    "oyster mushrooms",
+    "lobster mushroom",
+    "lobster mushrooms",
+    "chicken of the woods",
+    "crab apple",
+    "crab apples",
+    "scallop squash",
+    "lamb's lettuce",
+    "lamb lettuce",
+    "duck sauce",
+    "goat cheese",
+    "goat milk",
+    "buffalo mozzarella",
+];
+
+/// Whole-word (or plural) match. Avoids substring traps such as `ham` inside
+/// `graham`, `egg` inside `eggplant`, `cod` inside `coconut`, or `eel` inside
+/// `peeled`.
+fn has_word(text: &str, words: &[&str]) -> bool {
+    text.split(|c: char| !c.is_alphanumeric()).any(|token| {
+        words.iter().any(|word| {
+            if word.contains(' ') {
+                // Multi-word phrases are handled by the caller via `has_phrase`.
+                return false;
+            }
+            token == *word
+                || token
+                    .strip_suffix('s')
+                    .map(|singular| singular == *word)
+                    .unwrap_or(false)
+        })
+    })
+}
+
+fn has_phrase(text: &str, phrases: &[&str]) -> bool {
+    phrases.iter().any(|phrase| text.contains(phrase))
+}
+
 fn text_flags(line: &str) -> u16 {
-    let text = normalize(line);
-    let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    let raw = normalize(line);
+    let text = NON_ANIMAL_PHRASES
+        .iter()
+        .fold(raw, |acc, phrase| acc.replace(phrase, " "));
     let mut flags = 0;
-    if has(&[
-        "chicken", "beef", "pork", "lamb", "bacon", "turkey", "sausage", "ham", "duck", "meat",
-        "mince", "prosciutto", "salami", "chorizo",
-    ]) {
+    if has_word(
+        &text,
+        &[
+            "chicken",
+            "beef",
+            "pork",
+            "lamb",
+            "bacon",
+            "turkey",
+            "sausage",
+            "ham",
+            "duck",
+            "meat",
+            "meatball",
+            "meatloaf",
+            "mince",
+            "prosciutto",
+            "salami",
+            "chorizo",
+            "steak",
+            "veal",
+            "venison",
+            "rabbit",
+            "quail",
+            "pheasant",
+            "boar",
+            "bison",
+            "elk",
+            "deer",
+            "rib",
+            "brisket",
+            "chuck",
+            "sirloin",
+            "tenderloin",
+            "ribeye",
+            "pancetta",
+            "guanciale",
+            "lardo",
+            "mortadella",
+            "capicola",
+            "coppa",
+            "soppressata",
+            "pepperoni",
+            "kielbasa",
+            "bratwurst",
+            "frankfurter",
+            "oxtail",
+            "liver",
+            "pate",
+            "terrine",
+            "gelatin",
+            "gelatine",
+            "worcestershire",
+        ],
+    ) || has_phrase(&text, &["hot dog", "foie gras", "bone broth"])
+    {
         flags |= MEAT;
     }
-    if has(&[
-        "fish", "salmon", "shrimp", "prawn", "tuna", "anchovy", "cod", "trout", "sardine",
-        "seafood", "crab", "squid", "mackerel",
-    ]) {
+    if has_word(
+        &text,
+        &[
+            "fish",
+            "salmon",
+            "shrimp",
+            "prawn",
+            "tuna",
+            "anchovy",
+            "anchovies",
+            "cod",
+            "trout",
+            "sardine",
+            "seafood",
+            "shellfish",
+            "crab",
+            "crabmeat",
+            "crabmeats",
+            "squid",
+            "calamari",
+            "mackerel",
+            "scallop",
+            "clam",
+            "mussel",
+            "oyster",
+            "lobster",
+            "octopus",
+            "cuttlefish",
+            "tilapia",
+            "halibut",
+            "catfish",
+            "bass",
+            "snapper",
+            "herring",
+            "eel",
+            "crawfish",
+            "crayfish",
+            "langoustine",
+            "cockle",
+            "whelk",
+            "abalone",
+            "swordfish",
+            "whitefish",
+            "monkfish",
+            "flounder",
+            "hake",
+            "pollock",
+            "turbot",
+            "branzino",
+            "perch",
+            "pike",
+            "smelt",
+            "caviar",
+            "roe",
+        ],
+    ) || has_phrase(&text, &["fish sauce", "fish stock", "oyster sauce"])
+    {
         flags |= MEAT | FISH;
     }
-    if has(&[
-        "milk", "cheese", "butter", "cream", "yogurt", "yoghurt", "paneer", "feta", "parmesan",
-        "mozzarella", "cheddar", "ghee",
-    ]) {
+    let dairy_text = &text;
+    if has_word(
+        dairy_text,
+        &[
+            "milk",
+            "cheese",
+            "butter",
+            "cream",
+            "yogurt",
+            "yoghurt",
+            "paneer",
+            "feta",
+            "parmesan",
+            "mozzarella",
+            "cheddar",
+            "ghee",
+            "gruyere",
+            "pecorino",
+            "ricotta",
+            "halloumi",
+            "brie",
+            "camembert",
+            "buttermilk",
+            "mascarpone",
+            "provolone",
+            "fontina",
+            "cotija",
+            "queso",
+        ],
+    ) || has_phrase(dairy_text, &["creme fraiche", "crème fraîche", "sour cream", "half-and-half"])
+    {
         flags |= DAIRY;
     }
-    if has(&["egg", "eggs"]) {
+    if has_word(
+        &text,
+        &[
+            "egg",
+            "yolk",
+            "mayonnaise",
+            "mayo",
+            "aioli",
+            "meringue",
+            "albumen",
+        ],
+    ) || has_phrase(&text, &["egg white", "egg whites", "egg yolk", "egg yolks"])
+    {
         flags |= EGG;
     }
-    if has(&["honey"]) {
+    if has_word(&text, &["honey"]) || has_phrase(&text, &["honeycomb"]) {
         flags |= HONEY;
     }
-    if has(&[
-        "wheat", "flour", "bread", "pasta", "noodle", "couscous", "barley", "rye", "soy sauce",
-        "panko", "cracker", "tortilla", "semolina", "orzo", "udon", "ramen",
-    ]) {
+    if has_word(
+        &text,
+        &[
+            "wheat",
+            "flour",
+            "bread",
+            "breadcrumb",
+            "pasta",
+            "noodle",
+            "couscous",
+            "barley",
+            "rye",
+            "panko",
+            "cracker",
+            "tortilla",
+            "semolina",
+            "orzo",
+            "udon",
+            "ramen",
+            "farro",
+            "bulgur",
+            "spelt",
+        ],
+    ) || has_phrase(&text, &["soy sauce"])
+    {
         flags |= GLUTEN;
     }
     flags
@@ -936,6 +1217,47 @@ mod tests {
         assert_eq!(a.dish_type, "salad");
         assert_eq!(a.technique, "sheet-pan");
         assert!(a.macros.kcal > 150 && a.macros.kcal < 800);
+    }
+
+    #[test]
+    fn steak_and_imperial_units_are_understood() {
+        let a = analyze_parts(
+            "Grilled Flank Steak",
+            "korean",
+            2,
+            &strings(&[
+                "1 lb flank steak",
+                "2 tbsp soy sauce",
+                "1 tbsp honey",
+                "1 tbsp butter",
+            ]),
+            &strings(&["Grill the steak.", "Rest, then slice."]),
+            &[],
+        );
+        assert_eq!(a.diet_kind, "omnivore");
+        assert!(!a.vegan && !a.vegetarian);
+        assert!(a.macros.kcal > 350, "kcal was {}", a.macros.kcal);
+        assert!(a.macros.protein > 30, "protein was {}", a.macros.protein);
+    }
+
+    #[test]
+    fn plant_milks_and_lookalikes_are_not_animal_products() {
+        let a = analyze_parts(
+            "Coconut Chickpea Curry",
+            "indian",
+            2,
+            &strings(&[
+                "1 tin chickpeas",
+                "1 tin coconut milk",
+                "2 tbsp peanut butter",
+                "1 cup oyster mushrooms",
+                "1 eggplant",
+            ]),
+            &strings(&["Simmer everything until thick."]),
+            &[],
+        );
+        assert_eq!(a.diet_kind, "vegan");
+        assert!(a.vegan && a.dairy_free);
     }
 
     #[test]

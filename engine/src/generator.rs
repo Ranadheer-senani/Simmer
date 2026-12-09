@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::analysis::{self, Analysis};
 use crate::domain::{Cover, Interest, Origin, Recipe};
 use crate::filters::Filters;
+use crate::real;
 use crate::rng::Rng;
 use crate::taxonomy::*;
 
@@ -265,10 +266,29 @@ fn pick_one(
         .filter(|i| ingredient_allowed(i, prefs) && !used.iter().any(|u| *u == i.id))
         .collect();
     if candidates.is_empty() {
-        None
-    } else {
-        Some(candidates[rng.range(candidates.len())])
+        return None;
     }
+    if used.is_empty() {
+        return Some(candidates[rng.range(candidates.len())]);
+    }
+    // Grounding: prefer ingredients that have appeared alongside something
+    // already chosen in the real-recipe corpus. This keeps a creative swap
+    // plausible instead of pairing, say, mulberries with gochujang just
+    // because both happen to be in the taxonomy.
+    let supported: Vec<&'static Ingredient> = candidates
+        .iter()
+        .copied()
+        .filter(|candidate| {
+            used.iter()
+                .any(|anchor| real::pair_support(candidate.id, anchor) > 0)
+        })
+        .collect();
+    let pool: &[&'static Ingredient] = if supported.is_empty() {
+        &candidates
+    } else {
+        &supported
+    };
+    Some(pool[rng.range(pool.len())])
 }
 
 fn pick_or(
@@ -830,6 +850,8 @@ pub fn generate_with(
         based_on,
         seed,
         cover,
+        source: String::new(),
+        source_url: String::new(),
         analysis: Analysis::default(),
     };
     let mut analysis = analysis::analyze(&recipe);

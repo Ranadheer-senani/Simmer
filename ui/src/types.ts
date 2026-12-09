@@ -50,6 +50,8 @@ export interface Recipe {
   basedOn: string[];
   seed: number;
   cover: Cover;
+  source: string;
+  sourceUrl: string;
   analysis: Analysis;
 }
 
@@ -114,6 +116,8 @@ export interface FeedDebug {
   top: NeighborInfo[];
   histogram: HistBucket[];
   generatedCount: number;
+  exactCount: number;
+  relaxedCount: number;
   totalUsers: number;
   genMs: number;
   totalMs: number;

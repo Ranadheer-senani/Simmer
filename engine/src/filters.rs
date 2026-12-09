@@ -34,9 +34,80 @@ pub struct Filters {
     pub technique: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct Relaxation {
+    pub filters: Filters,
+    /// Human labels for the constraints this stage gives up, e.g.
+    /// `["≤ 600 kcal", "≤ 20 min"]`.
+    pub dropped: Vec<String>,
+}
+
+fn add_relaxation(original: &Filters, next: &Filters, out: &mut Vec<Relaxation>) {
+    if next == original {
+        return;
+    }
+    let labels = next.describe();
+    let dropped: Vec<String> = original
+        .describe()
+        .into_iter()
+        .filter(|label| !labels.contains(label))
+        .collect();
+    if dropped.is_empty() {
+        return;
+    }
+    if out
+        .last()
+        .map(|previous| previous.filters == *next)
+        .unwrap_or(false)
+    {
+        return;
+    }
+    out.push(Relaxation {
+        filters: next.clone(),
+        dropped,
+    });
+}
+
 impl Filters {
     pub fn is_empty(&self) -> bool {
         self.active_count() == 0
+    }
+
+    /// Progressively looser filter sets, from "drop the macro sliders first" to
+    /// "drop the dietary constraint last". Used only when the exact feed would
+    /// otherwise fall below the guaranteed minimum result count; every card
+    /// built from these is labelled as a near match.
+    pub fn relaxations(&self) -> Vec<Relaxation> {
+        let mut out: Vec<Relaxation> = Vec::new();
+        let mut next = self.clone();
+
+        next.max_kcal = 0;
+        next.min_protein = 0;
+        next.max_carbs = 0;
+        next.max_fat = 0;
+        add_relaxation(self, &next, &mut out);
+
+        next.low_carb = false;
+        next.high_protein = false;
+        add_relaxation(self, &next, &mut out);
+
+        next.max_time = 0;
+        add_relaxation(self, &next, &mut out);
+
+        next.technique.clear();
+        add_relaxation(self, &next, &mut out);
+
+        next.dish.clear();
+        add_relaxation(self, &next, &mut out);
+
+        next.gluten_free = false;
+        next.dairy_free = false;
+        add_relaxation(self, &next, &mut out);
+
+        next.diet.clear();
+        add_relaxation(self, &next, &mut out);
+
+        out
     }
 
     pub fn active_count(&self) -> usize {

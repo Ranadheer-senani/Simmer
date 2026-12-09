@@ -3,9 +3,13 @@ use std::time::Instant;
 
 use crate::api_types::*;
 use crate::domain::{Interest, Origin, Recipe, User};
-use crate::filters::Filters;
+use crate::filters::{Filters, Relaxation};
 use crate::generator;
 use crate::store::Store;
+
+/// The feed never returns fewer than this many cards when a filter set is
+/// mathematically unsatisfiable. Extra cards are clearly labelled near matches.
+const MIN_RESULTS: usize = 3;
 
 pub fn all_vectors(store: &Store) -> Vec<Vec<f32>> {
     let dim = store.tags.len();
@@ -335,6 +339,18 @@ fn generated_reason(
     }
 }
 
+fn relaxed_reason(relaxation: &Relaxation) -> CardReason {
+    let dropped = if relaxation.dropped.is_empty() {
+        "the active filters".to_string()
+    } else {
+        relaxation.dropped.join(", ")
+    };
+    CardReason {
+        kind: "relaxed".to_string(),
+        text: format!("Near match — relaxes {}.", dropped),
+    }
+}
+
 fn make_cf_card(store: &Store, user_idx: usize, picked: Picked) -> FeedCard {
     let user = &store.users[user_idx];
     let recipe = store.recipes[picked.recipe_idx].clone();
@@ -655,13 +671,96 @@ pub fn feed(store: &mut Store, user_idx: usize, opts: &FeedOptions) -> FeedRespo
         gen_ms = gen_start.elapsed().as_secs_f64() * 1000.0;
     }
 
+    // Minimum-results safety net. Exact filters stay strict: if they cannot
+    // fill three cards, we borrow real recipes under progressively looser
+    // filter sets (then generate if necessary) and label every extra card as a
+    // near match. Diet is relaxed last.
+    let mut relaxed_labels: Vec<String> = Vec::new();
+    if opts.filters.active_count() > 0 && cards.len() < MIN_RESULTS {
+        let target = MIN_RESULTS.min(opts.page_size).max(cards.len());
+        let fallback_started = Instant::now();
+        for stage in opts.filters.relaxations() {
+            if cards.len() >= target {
+                break;
+            }
+            let before = cards.len();
+
+            let mut blocked: HashSet<String> =
+                seen.iter().map(|id| id.to_string()).collect();
+            for card in &cards {
+                blocked.insert(card.recipe.id.clone());
+            }
+            let blocked_refs: HashSet<&str> = blocked.iter().map(String::as_str).collect();
+            for recipe_idx in
+                popular_pick(store, &blocked_refs, &stage.filters, target - cards.len())
+            {
+                let recipe = store.recipes[recipe_idx].clone();
+                let liked = store.users[user_idx].liked.iter().any(|id| id == &recipe.id);
+                cards.push(FeedCard {
+                    recipe,
+                    reason: relaxed_reason(&stage),
+                    score: 0.0,
+                    sources: Vec::new(),
+                    liked,
+                });
+            }
+
+            if cards.len() < target {
+                if sigs.is_none() {
+                    sigs = Some(existing_signatures(store));
+                }
+                let mut sig_set = sigs.take().unwrap();
+                let mut empty_attempts = 0usize;
+                while cards.len() < target && empty_attempts < 3 {
+                    let Some(recipe) = generate_into(
+                        store,
+                        &profile,
+                        &user_id,
+                        opts.seed,
+                        gen_index,
+                        &stage.filters,
+                        &mut sig_set,
+                    ) else {
+                        gen_index += 1;
+                        empty_attempts += 1;
+                        continue;
+                    };
+                    gen_index += 1;
+                    empty_attempts = 0;
+                    cards.push(FeedCard {
+                        recipe,
+                        reason: relaxed_reason(&stage),
+                        score: 0.0,
+                        sources: Vec::new(),
+                        liked: false,
+                    });
+                }
+                sigs = Some(sig_set);
+            }
+
+            if cards.len() > before {
+                for label in &stage.dropped {
+                    if !relaxed_labels.contains(label) {
+                        relaxed_labels.push(label.clone());
+                    }
+                }
+            }
+        }
+        gen_ms += fallback_started.elapsed().as_secs_f64() * 1000.0;
+    }
+
+    let relaxed_count = cards
+        .iter()
+        .filter(|card| card.reason.kind == "relaxed")
+        .count();
+    let exact_count = cards.len().saturating_sub(relaxed_count);
     let generated_count = cards
         .iter()
-        .filter(|c| c.reason.kind == "generated" || c.reason.kind == "synthesis")
+        .filter(|card| card.recipe.origin == Origin::Generated)
         .count();
     let total_ms = started.elapsed().as_secs_f64() * 1000.0;
 
-    let note = match (branch.as_str(), qualified_empty) {
+    let base_note = match (branch.as_str(), qualified_empty) {
         ("generative", true) => format!(
             "No user shares enough of your interests to clear the {}% threshold, so the feed was generated from your profile.",
             pct(opts.threshold)
@@ -678,6 +777,30 @@ pub fn feed(store: &mut Store, user_idx: usize, opts: &FeedOptions) -> FeedRespo
         _ => "Feed assembled from the collaborative and generative paths.".to_string(),
     };
 
+    let note = if relaxed_count > 0 {
+        let dropped = if relaxed_labels.is_empty() {
+            "some constraints".to_string()
+        } else {
+            relaxed_labels.join(", ")
+        };
+        let filters = opts.filters.describe().join(", ");
+        if exact_count == 0 {
+            format!(
+                "No exact recipe met all filters ({filters}). Showing {relaxed_count} near match{} that relax{} {dropped} — each card is labelled.",
+                if relaxed_count == 1 { "" } else { "es" },
+                if relaxed_count == 1 { "es" } else { "" },
+            )
+        } else {
+            format!(
+                "Only {exact_count} exact recipe{} met all filters ({filters}); {relaxed_count} near match{} fill the minimum, relaxing {dropped}.",
+                if exact_count == 1 { "" } else { "s" },
+                if relaxed_count == 1 { "" } else { "es" },
+            )
+        }
+    } else {
+        base_note
+    };
+
     let debug = FeedDebug {
         best_sim,
         threshold: opts.threshold,
@@ -687,6 +810,8 @@ pub fn feed(store: &mut Store, user_idx: usize, opts: &FeedOptions) -> FeedRespo
         top: neighbor_infos(store, user_idx, &sims, opts.threshold, false),
         histogram: histogram(&sims),
         generated_count,
+        exact_count,
+        relaxed_count,
         total_users: store.users.len(),
         gen_ms,
         total_ms,

@@ -8,14 +8,15 @@ their saves. If nobody clears it, Simmer does not show an empty state: it genera
 active user's own interests, with an explanation on every card.
 
 Everything runs locally with zero model inference, zero external APIs, and zero network calls at
-runtime. The engine is Rust; the UI is React + Vite; the corpus is seeded deterministically.
+runtime. The engine is Rust; the UI is React + Vite; the seed corpus is a curated slice of real
+recipe text embedded at build time.
 
 Since the first prototype it also has: diet/macro/time **feed filters**, an **analysis engine** that
 infers dish type, technique, dietary flags and per-serving macros from ingredient text, **user
 uploads** (shared publicly, analysed the same way), a **community kitchen** browser, and
 **passwordless sign-in** for hosting an alpha with friends.
 
-![route: hybrid](https://img.shields.io/badge/route-hybrid-c0392b) ![tests](https://img.shields.io/badge/tests-25%20passing-58765a) ![runtime deps](https://img.shields.io/badge/model%20inference-none-b8781f)
+![route: hybrid](https://img.shields.io/badge/route-hybrid-c0392b) ![tests](https://img.shields.io/badge/tests-31%20passing-58765a) ![runtime deps](https://img.shields.io/badge/model%20inference-none-b8781f)
 
 ---
 
@@ -87,8 +88,9 @@ engine/                 pure Rust, no I/O
   taxonomy.rs           ~113 ingredients, 18 cuisines, 13 formats, 159 tags, filter metadata
   generator.rs          deterministic recipe grammar + diet/time/filter constraints + SVG covers
   analysis.rs           ingredient parsing, nutrition table, dish/technique/diet inference, uploads
-  filters.rs            diet/macro/time/dish/technique filter model + describe/matches
-  seed.rs               560 seed recipes, 14 taste clusters, 200 users, 5 demo presets
+  filters.rs            diet/macro/time/dish/technique filter model + matches/relaxations
+  real.rs               embedded 560-recipe grounding slice + ingredient co-occurrence graph
+  seed.rs               real recipe seed corpus, 14 taste clusters, 200 users, 5 demo presets
   store.rs              in-memory state, IDF, likes, profiles, uploads, sessions, snapshot
   recommend.rs          vectors, cosine, routing, CF + MMR, generation, provenance (filter-aware)
   eval.rs               80/20 hold-out, retrieval + generation metrics, threshold sweep
@@ -127,8 +129,37 @@ rebuilds the deterministic seed.
 6. **Synthesis (optional).** One card is composed from the active profile plus the top two
    neighbours' interests, so the collaborative signal still reaches a partially cold-start feed.
 
-Every card carries `reason.kind` (`collaborative`, `generated`, `synthesis`, `popular`) and a
-human-readable sentence. Generated cards also record which tags they were built from.
+Every card carries `reason.kind` (`collaborative`, `generated`, `synthesis`, `popular`, `relaxed`)
+and a human-readable sentence. Generated cards also record which tags they were built from.
+
+## Grounded recipe corpus
+
+The 560 seed recipes are not invented by the grammar. `engine/data/real_recipes.json` is a curated
+slice of real recipe text embedded at compile time (`engine/src/real.rs`). At build time the engine
+turns each row into a normal `Recipe`: it parses the ingredient lines, derives diet/macros, keeps the
+curated cuisine/dish/technique labels, assigns a procedural cover, and records provenance in
+`source` / `sourceUrl`.
+
+- **Source:** Food.com recipe text distributed as the
+  [`Hieu-Pham/kaggle_food_recipes`](https://huggingface.co/datasets/Hieu-Pham/kaggle_food_recipes)
+  dataset on Hugging Face (dataset card tag: `license:cc-by-sa-3.0`).
+- **Selection:** 560 recipes balanced across cuisines, dish types and techniques with unique titles;
+  the reproducible selector is `/tmp/opencode/recipes/select_real.py` (kept outside the repo because
+  it points at the raw 13,501-row dataset).
+- **Attribution:** recipe cards in the UI expose a "grounded" badge and the modal shows the source
+  and dataset link. If you reuse this corpus, keep the CC BY-SA 3.0 attribution and share-alike
+  terms in mind.
+- **No runtime network:** the JSON is compiled into the binary. There is no model call, no recipe
+  API call and no dataset fetch when the server runs.
+
+The generator still improvises ingredient combinations (the mulberry-style guessing is deliberate),
+but every new ingredient must co-occur with an already chosen ingredient somewhere in the real
+corpus. `real::pair_support("garlic", "oliveoil")` is the support lookup; if no candidate is
+supported, the picker falls back to the unrestricted list so a page never stalls. That keeps
+composed cards plausible—garlic with olive oil—without turning them into copies of the seeds.
+
+Synthetic seed generation remains only as a deterministic top-up if the embedded slice is ever
+shorter than 560 recipes.
 
 ## Filters
 
@@ -150,6 +181,23 @@ constraints on diet, time and dish, and soft re-scoring for technique/macros; in
 candidate items. The active filter set is echoed in the feed header, and clearing it restores the
 default routing.
 
+### Over-constrained filters still return a feed
+
+A filter combination such as vegan + grill + 1 minute + 55 g protein + 1 g fat is mathematically
+unsatisfiable for the corpus. Instead of an empty page, the feed guarantees at least three results:
+
+1. **Exact cards first.** Every card that is not labelled relaxed satisfies *all* active filters.
+   Generated slots are left empty rather than leaking a card that contradicts a filter.
+2. **Progressive relaxation.** If fewer than three exact cards exist, the engine borrows real
+   recipes under looser filter sets in a fixed order: macro sliders → low-carb/high-protein flags →
+   max time → technique → dish → gluten/dairy → diet (last).
+3. **Near-match labels.** Every borrowed card gets `reason.kind = "relaxed"` and a sentence such as
+   "Near match — relaxes ≤ 120 kcal, ≥ 55 g protein". The feed note names the relaxed constraints,
+   and `exactCount` / `relaxedCount` are exposed in the debug payload.
+
+So the UI can always show a full-looking page, while the user is never told a steak is a 120 kcal
+vegan grill.
+
 ## Analysis: dish, technique, macros
 
 `engine::analysis` reads a recipe (seeded or uploaded) and derives:
@@ -159,13 +207,22 @@ default routing.
 - **Diet flags** — vegan / vegetarian / pescatarian, gluten-free, dairy-free, low-carb, high-protein,
   with explicit declared diets on uploads taking precedence over inference.
 - **Per-serving macros** — kcal, protein, carbs, fat, fibre, computed from a small per-100 g
-  nutrition table and the parsed quantities (`400 g`, `2 tbsp`, `1 tin`, `2 cloves`, …), divided by
-  the recipe's servings.
+  nutrition table and the parsed quantities (`400 g`, `1 lb`, `2 tbsp`, `1 tin`, `2 cloves`, …),
+  divided by the recipe's servings.
 - **Key ingredients and difficulty** — used for the "engine read" panel and the modal.
 
-Every seed recipe is backfilled on load, so the numbers are available for the whole corpus without
-recomputing at request time. `POST /api/recipes/analyze` exposes the same result for a draft, which
-is what powers the live preview in the upload form. Quantities are estimates, not lab measurements.
+Diet inference scans every ingredient line, even when the line also matches a known taxonomy
+ingredient: "a can of tuna in olive oil" is matched to olive oil for nutrition, but the word *tuna*
+still makes the recipe pescatarian. Matching is word-based, so `eggplant` is not an egg, `peeled` is
+not an eel, `graham` is not ham, and `oyster mushrooms` are not seafood. Plant milks and butters
+(`coconut milk`, `peanut butter`) are excluded from dairy detection. Common imperial units (`oz`,
+`lb`, `pint`, `quart`) and per-line animal/fish/dairy flag profiles keep upload macros sane: "1 lb
+flank steak" is no longer estimated as 5 g of protein.
+
+Every seed recipe is calculated at compile/load time, so the numbers are available for the whole
+corpus without recomputing at request time. `POST /api/recipes/analyze` exposes the same result for
+a draft, which is what powers the live preview in the upload form. Quantities are estimates, not lab
+measurements.
 
 ## Sharing your own recipes
 
@@ -219,15 +276,15 @@ back into the pool):
 
 | mode | P@10 | R@10 | NDCG@10 | cold start |
 | --- | --- | --- | --- | --- |
-| pure CF | 21.0% | 69.3% | 0.669 | 2% |
-| hybrid | 21.4% | 70.4% | 0.679 | 2% |
+| pure CF | 21.4% | 70.5% | 0.690 | 2% |
+| hybrid | 21.6% | 71.1% | 0.704 | 2% |
 | generated | 0% | 0% | 0 | 2% |
 
 | mode | diet validity | relevance | diversity |
 | --- | --- | --- | --- |
-| pure CF (seed items) | 74.5% | 17.0% | 70.1% |
-| hybrid | 74.5% | 17.6% | 69.0% |
-| generated | **100%** | 17.6% | 63.9% |
+| pure CF (seed items) | 62.8% | 17.7% | 78.3% |
+| hybrid | 64.0% | 18.2% | 77.3% |
+| generated | **100%** | 17.2% | 65.6% |
 
 The trade-off is explicit: generation cannot "retrieve" held-out likes, but it satisfies the diet
 and time constraints that seed recipes only accidentally satisfy.
@@ -375,8 +432,14 @@ serialisation, which dominates in the debug build; the engine's own work is `tot
   high thresholds and for niche profiles.
 - **Generated items pollute later metrics** once written back into the pool. That is intended
   (a real system would index them), but it means eval numbers drift slightly across runs.
-- **Estimated nutrition.** Macros come from a small per-100 g table and parsed quantities; unusual
-  units or brand-specific ingredients will be off. There is no image or language model anywhere.
+- **Curated corpus, not the whole web.** The 560 real recipes are a balanced slice of one Food.com
+  dataset. Coverage is uneven (for example, no Ethiopian recipes and only a handful of West African
+  ones), and the one-line blurbs are generated descriptions of the real ingredient lists.
+- **Source licence.** Seed text comes from a CC BY-SA 3.0 dataset; attribution is carried on every
+  grounded card and in this README. Keep the share-alike terms if you redistribute the corpus.
+- **Estimated nutrition.** Macros come from a small per-100 g table and parsed quantities; imperial
+  units and common animal/dairy words are handled, but brand-specific products and unusual units
+  will still be off. There is no image or language model anywhere.
 - **Identity, not authentication.** Passwordless tokens are for a friends-and-family alpha only.
 - **One writer.** The JSON snapshot is atomically replaced by a single process; do not scale it
   horizontally.
@@ -389,14 +452,17 @@ make test
 
 - `generator::tests::*` — determinism, diet constraints, non-empty ingredients/steps.
 - `filters::tests::*` — default filters match everything; diet filters are strict.
-- `analysis` / upload tests — quantity parsing, inferred dish/technique, vegan and declared diets.
+- `real::tests::*` — embedded corpus size/uniqueness/provenance, co-occurrence graph, and a guard
+  that animal ingredients never produce a vegan classification.
+- `analysis` / upload tests — quantity parsing (including imperial units), inferred dish/technique,
+  vegan and declared diets, plant-milk lookalikes, steak macro estimation.
 - `store::tests::*` — user lookup, sessions and upload counters.
 - `eval::tests::eval_runs_and_has_expected_shape` — report shape and NDCG bounds.
 - `tests/routing.rs` — Maya clears `x = 0.45`; Nia does not, so the router must generate.
 - `tests/sharing.rs` — snapshot round-trip and cross-user reachability of saved generated cards.
 - `tests/features.rs` — filtered generation (including non-veg overriding a plant-forward profile),
-  high-protein filtering, filter-keyed generation under a shared seed, impossible filters leaving
-  slots empty instead of leaking, public uploads, session persistence through a snapshot, filter
-  serialisation, and unchanged cold-start routing.
+  high-protein filtering, filter-keyed generation under a shared seed, the minimum-results safety net
+  with labelled near matches, grounded seed corpus, public uploads, session persistence through a
+  snapshot, filter serialisation, and unchanged cold-start routing.
 
 The routing test is the executable version of the prototype's core claim.

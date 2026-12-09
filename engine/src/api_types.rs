@@ -140,6 +140,10 @@ pub struct FeedDebug {
     pub top: Vec<NeighborInfo>,
     pub histogram: Vec<HistBucket>,
     pub generated_count: usize,
+    /// Cards that satisfy every active filter.
+    pub exact_count: usize,
+    /// Cards added by the minimum-results safety net, labelled as near matches.
+    pub relaxed_count: usize,
     pub total_users: usize,
     pub gen_ms: f64,
     pub total_ms: f64,

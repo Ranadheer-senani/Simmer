@@ -526,7 +526,11 @@ export default function App() {
                         : mode === "gen"
                           ? "generated only"
                           : "hybrid"
-                    }${activeFilters > 0 ? ` · ${activeFilters} filter${activeFilters === 1 ? "" : "s"} active` : ""}`
+                    }${activeFilters > 0 ? ` · ${activeFilters} filter${activeFilters === 1 ? "" : "s"} active` : ""}${
+                      (debug?.relaxedCount ?? 0) > 0
+                        ? ` · ${debug?.relaxedCount} near match${debug?.relaxedCount === 1 ? "" : "es"}`
+                        : ""
+                    }`
                   : "Loading your feed…"}
               </p>
             </div>

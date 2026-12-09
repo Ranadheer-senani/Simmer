@@ -394,7 +394,15 @@ fn presets() -> Vec<(&'static str, &'static str, &'static str, Vec<(&'static str
 }
 
 pub fn populate(store: &mut Store) {
-    store.recipes = seed_recipes();
+    // Real recipe text is the grounding corpus. The procedural seed generator
+    // stays as a deterministic fallback for partial builds where the embedded
+    // slice is missing or unexpectedly small.
+    store.recipes = crate::real::recipes();
+    if store.recipes.len() < 560 {
+        let have = store.recipes.len();
+        store.recipes
+            .extend(seed_recipes().into_iter().take(560 - have));
+    }
 
     let mut used_names: HashSet<String> = HashSet::new();
 
